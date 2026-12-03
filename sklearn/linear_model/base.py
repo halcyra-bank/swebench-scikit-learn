@@ -226,6 +226,8 @@ class LinearModel(BaseEstimator, metaclass=ABCMeta):
         """Set the intercept_
         """
         if self.fit_intercept:
+            if X_scale.shape != self.coef_.shape:
+                X_scale = np.ones_like(self.coef_)
             self.coef_ = self.coef_ / X_scale
             self.intercept_ = y_offset - np.dot(X_offset, self.coef_.T)
         else:

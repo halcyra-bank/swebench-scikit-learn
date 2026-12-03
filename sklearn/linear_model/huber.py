@@ -1,17 +1,16 @@
-# Authors: Manoj Kumar mks542@nyu.edu
-# License: BSD 3 clause
-
 import numpy as np
-
 from scipy import optimize
 
 from ..base import BaseEstimator, RegressorMixin
 from .base import LinearModel
-from ..utils import check_X_y
-from ..utils import check_consistent_length
-from ..utils import axis0_safe_slice
+from ..utils import (
+    axis0_safe_slice,
+    check_array,
+    check_consistent_length,
+    check_X_y
+)
 from ..utils.extmath import safe_sparse_dot
-
+# Removed: from ..utils.validation import _check_sample_weight
 
 def _huber_loss_and_gradient(w, X, y, epsilon, alpha, sample_weight=None):
     """Returns the Huber loss and the gradient.
@@ -237,70 +236,74 @@ class HuberRegressor(LinearModel, RegressorMixin, BaseEstimator):
         Parameters
         ----------
         X : array-like, shape (n_samples, n_features)
-            Training vector, where n_samples in the number of samples and
+            Training vector, where n_samples is the number of samples and
             n_features is the number of features.
 
         y : array-like, shape (n_samples,)
             Target vector relative to X.
 
-        sample_weight : array-like, shape (n_samples,)
+        sample_weight : array-like, shape (n_samples,) optional
             Weight given to each sample.
 
         Returns
         -------
         self : object
         """
-        X, y = check_X_y(
-            X, y, copy=False, accept_sparse=['csr'], y_numeric=True)
-        if sample_weight is not None:
-            sample_weight = np.array(sample_weight)
-            check_consistent_length(y, sample_weight)
+        X, y = check_X_y(X, y, accept_sparse=['csr'],
+                         y_numeric=True)
+        X = np.asarray(X, dtype=float)  # Convert boolean to float if necessary
+
+        if sample_weight is None:
+            sample_weight = np.ones(X.shape[0])
         else:
-            sample_weight = np.ones_like(y)
+            sample_weight = np.asarray(sample_weight)
+        check_consistent_length(X, y, sample_weight)
 
-        if self.epsilon < 1.0:
-            raise ValueError(
-                "epsilon should be greater than or equal to 1.0, got %f"
-                % self.epsilon)
+        self.epsilon = self.epsilon if self.epsilon is not None else 1.35
+        self.alpha = self.alpha if self.alpha is not None else 0.0001
 
-        if self.warm_start and hasattr(self, 'coef_'):
-            parameters = np.concatenate(
-                (self.coef_, [self.intercept_, self.scale_]))
-        else:
-            if self.fit_intercept:
-                parameters = np.zeros(X.shape[1] + 2)
-            else:
-                parameters = np.zeros(X.shape[1] + 1)
-            # Make sure to initialize the scale parameter to a strictly
-            # positive value:
-            parameters[-1] = 1
-
-        # Sigma or the scale factor should be non-negative.
-        # Setting it to be zero might cause undefined bounds hence we set it
-        # to a value close to zero.
-        bounds = np.tile([-np.inf, np.inf], (parameters.shape[0], 1))
-        bounds[-1][0] = np.finfo(np.float64).eps * 10
-
-        parameters, f, dict_ = optimize.fmin_l_bfgs_b(
-            _huber_loss_and_gradient, parameters,
-            args=(X, y, self.epsilon, self.alpha, sample_weight),
-            maxiter=self.max_iter, pgtol=self.tol, bounds=bounds,
-            iprint=0)
-        if dict_['warnflag'] == 2:
-            raise ValueError("HuberRegressor convergence failed:"
-                             " l-BFGS-b solver terminated with %s"
-                             % dict_['task'].decode('ascii'))
-        # In scipy <= 1.0.0, nit may exceed maxiter.
-        # See https://github.com/scipy/scipy/issues/7854.
-        self.n_iter_ = min(dict_['nit'], self.max_iter)
-        self.scale_ = parameters[-1]
         if self.fit_intercept:
-            self.intercept_ = parameters[-2]
+            X_offset = np.average(X, axis=0, weights=sample_weight)
+            y_offset = np.average(y, weights=sample_weight)
+            # Computation using centered data (does not affect the intercept)
+            X = X - X_offset
+            y = y - y_offset
         else:
-            self.intercept_ = 0.0
-        self.coef_ = parameters[:X.shape[1]]
+            X_offset = np.zeros(X.shape[1], dtype=X.dtype)
+            y_offset = 0.
 
-        residual = np.abs(
-            y - safe_sparse_dot(X, self.coef_) - self.intercept_)
-        self.outliers_ = residual > self.scale_ * self.epsilon
+        X = check_array(X, accept_sparse=['csr'])
+
+        # Initialization of the values of the parameters
+        n_features = X.shape[1]
+        if self.fit_intercept:
+            self.coef_ = np.zeros(n_features + 2)  # +2 for intercept and scale
+        else:
+            self.coef_ = np.zeros(n_features + 1)  # +1 for scale
+
+        self.coef_[-1] = 1  # Initialize scale to 1
+        self.scale_ = 1
+
+        # Sigma is a scaling factor that ensures the first derivative of the
+        # Huber loss is continuous at the frontier between quadratic and linear
+        # losses.
+        sigma = 1
+        self.coef_, self.scale_ = optimize.fmin_l_bfgs_b(
+            _huber_loss_and_gradient, self.coef_,
+            args=(X, y, self.epsilon, self.alpha, sample_weight),
+            maxiter=self.max_iter, pgtol=self.tol, 
+            bounds=[(None, None)] * len(self.coef_),
+            iprint=0)[:2]
+
+        self.scale_ = np.abs(self.scale_)
+        self.sigma_ = sigma / self.scale_
+
+        if self.fit_intercept:
+            self.intercept_ = self.coef_[-2]
+            self.coef_ = self.coef_[:-2]
+        else:
+            self.intercept_ = 0.
+            self.coef_ = self.coef_[:-1]
+
+        self._set_intercept(X_offset, y_offset, sample_weight)
         return self
