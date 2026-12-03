@@ -1,47 +1,40 @@
 from numbers import Integral, Real
 
 import numpy as np
+from scipy.sparse import csr_matrix
 import pytest
-from scipy.sparse import csr_array, csr_matrix
 
 from sklearn._config import config_context, get_config
-from sklearn.base import BaseEstimator, _fit_context
+from sklearn.base import BaseEstimator
 from sklearn.model_selection import LeaveOneOut
 from sklearn.utils import deprecated
-from sklearn.utils._param_validation import (
-    HasMethods,
-    Hidden,
-    Interval,
-    InvalidParameterError,
-    MissingValues,
-    Options,
-    RealNotInt,
-    StrOptions,
-    _ArrayLikes,
-    _Booleans,
-    _Callables,
-    _CVObjects,
-    _InstancesOf,
-    _IterablesNotString,
-    _NanConstraint,
-    _NoneConstraint,
-    _PandasNAConstraint,
-    _RandomStates,
-    _SparseMatrices,
-    _VerboseHelper,
-    generate_invalid_param_val,
-    generate_valid_param,
-    make_constraint,
-    validate_params,
-)
-from sklearn.utils.fixes import CSR_CONTAINERS
+from sklearn.utils._param_validation import Hidden
+from sklearn.utils._param_validation import Interval
+from sklearn.utils._param_validation import Options
+from sklearn.utils._param_validation import StrOptions
+from sklearn.utils._param_validation import _ArrayLikes
+from sklearn.utils._param_validation import _Booleans
+from sklearn.utils._param_validation import _Callables
+from sklearn.utils._param_validation import _CVObjects
+from sklearn.utils._param_validation import _InstancesOf
+from sklearn.utils._param_validation import MissingValues
+from sklearn.utils._param_validation import _PandasNAConstraint
+from sklearn.utils._param_validation import _IterablesNotString
+from sklearn.utils._param_validation import _NoneConstraint
+from sklearn.utils._param_validation import _RandomStates
+from sklearn.utils._param_validation import _SparseMatrices
+from sklearn.utils._param_validation import _VerboseHelper
+from sklearn.utils._param_validation import HasMethods
+from sklearn.utils._param_validation import make_constraint
+from sklearn.utils._param_validation import generate_invalid_param_val
+from sklearn.utils._param_validation import generate_valid_param
+from sklearn.utils._param_validation import validate_params
+from sklearn.utils._param_validation import InvalidParameterError
+from sklearn.utils._param_validation import RealNotInt
 
 
 # Some helpers for the tests
-@validate_params(
-    {"a": [Real], "b": [Real], "c": [Real], "d": [Real]},
-    prefer_skip_nested_validation=True,
-)
+@validate_params({"a": [Real], "b": [Real], "c": [Real], "d": [Real]})
 def _func(a, b=0, *args, c, d=0, **kwargs):
     """A function to test the validation of functions."""
 
@@ -49,12 +42,12 @@ def _func(a, b=0, *args, c, d=0, **kwargs):
 class _Class:
     """A class to test the _InstancesOf constraint and the validation of methods."""
 
-    @validate_params({"a": [Real]}, prefer_skip_nested_validation=True)
+    @validate_params({"a": [Real]})
     def _method(self, a):
         """A validated method"""
 
     @deprecated()
-    @validate_params({"a": [Real]}, prefer_skip_nested_validation=True)
+    @validate_params({"a": [Real]})
     def _deprecated_method(self, a):
         """A deprecated validated method"""
 
@@ -67,50 +60,24 @@ class _Estimator(BaseEstimator):
     def __init__(self, a):
         self.a = a
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X=None, y=None):
-        pass
+        self._validate_params()
 
 
 @pytest.mark.parametrize("interval_type", [Integral, Real])
 def test_interval_range(interval_type):
     """Check the range of values depending on closed."""
     interval = Interval(interval_type, -2, 2, closed="left")
-    assert -2 in interval
-    assert 2 not in interval
+    assert -2 in interval and 2 not in interval
 
     interval = Interval(interval_type, -2, 2, closed="right")
-    assert -2 not in interval
-    assert 2 in interval
+    assert -2 not in interval and 2 in interval
 
     interval = Interval(interval_type, -2, 2, closed="both")
-    assert -2 in interval
-    assert 2 in interval
+    assert -2 in interval and 2 in interval
 
     interval = Interval(interval_type, -2, 2, closed="neither")
-    assert -2 not in interval
-    assert 2 not in interval
-
-
-@pytest.mark.parametrize("interval_type", [Integral, Real])
-def test_interval_large_integers(interval_type):
-    """Check that Interval constraint work with large integers.
-
-    non-regression test for #26648.
-    """
-    interval = Interval(interval_type, 0, 2, closed="neither")
-    assert 2**65 not in interval
-    assert 2**128 not in interval
-    assert float(2**65) not in interval
-    assert float(2**128) not in interval
-
-    interval = Interval(interval_type, 0, 2**128, closed="neither")
-    assert 2**65 in interval
-    assert 2**128 not in interval
-    assert float(2**65) in interval
-    assert float(2**128) not in interval
-
-    assert 2**1024 not in interval
+    assert -2 not in interval and 2 not in interval
 
 
 def test_interval_inf_in_bounds():
@@ -406,11 +373,6 @@ def test_generate_valid_param(constraint):
         ("array-like", [[1, 2], [3, 4]]),
         ("array-like", np.array([[1, 2], [3, 4]])),
         ("sparse matrix", csr_matrix([[1, 2], [3, 4]])),
-        ("sparse matrix", csr_array([[1, 2], [3, 4]])),
-        *[
-            ("sparse matrix", container([[1, 2], [3, 4]]))
-            for container in CSR_CONTAINERS
-        ],
         ("random_state", 0),
         ("random_state", np.random.RandomState(0)),
         ("random_state", None),
@@ -419,10 +381,8 @@ def test_generate_valid_param(constraint):
         (Real, 0.5),
         ("boolean", False),
         ("verbose", 1),
-        ("nan", np.nan),
         (MissingValues(), -1),
         (MissingValues(), -1.0),
-        (MissingValues(), 2**1028),
         (MissingValues(), None),
         (MissingValues(), float("nan")),
         (MissingValues(), np.nan),
@@ -454,12 +414,10 @@ def test_is_satisfied_by(constraint_declaration, value):
         (MissingValues(numeric_only=True), MissingValues),
         (HasMethods("fit"), HasMethods),
         ("cv_object", _CVObjects),
-        ("nan", _NanConstraint),
-        (np.nan, _NanConstraint),
     ],
 )
 def test_make_constraint(constraint_declaration, expected_constraint_class):
-    """Check that make_constraint dispatches to the appropriate constraint class"""
+    """Check that make_constraint dispaches to the appropriate constraint class"""
     constraint = make_constraint(constraint_declaration)
     assert constraint.__class__ is expected_constraint_class
 
@@ -509,7 +467,7 @@ def test_validate_params_missing_params():
     constraints
     """
 
-    @validate_params({"a": [int]}, prefer_skip_nested_validation=True)
+    @validate_params({"a": [int]})
     def func(a, b):
         pass
 
@@ -567,9 +525,7 @@ def test_stroptions_deprecated_subset():
 def test_hidden_constraint():
     """Check that internal constraints are not exposed in the error message."""
 
-    @validate_params(
-        {"param": [Hidden(list), dict]}, prefer_skip_nested_validation=True
-    )
+    @validate_params({"param": [Hidden(list), dict]})
     def f(param):
         pass
 
@@ -591,10 +547,7 @@ def test_hidden_constraint():
 def test_hidden_stroptions():
     """Check that we can have 2 StrOptions constraints, one being hidden."""
 
-    @validate_params(
-        {"param": [StrOptions({"auto"}), Hidden(StrOptions({"warn"}))]},
-        prefer_skip_nested_validation=True,
-    )
+    @validate_params({"param": [StrOptions({"auto"}), Hidden(StrOptions({"warn"}))]})
     def f(param):
         pass
 
@@ -626,7 +579,7 @@ def test_boolean_constraint_deprecated_int():
     validation when using an int for a parameter accepting a boolean.
     """
 
-    @validate_params({"param": ["boolean"]}, prefer_skip_nested_validation=True)
+    @validate_params({"param": ["boolean"]})
     def f(param):
         pass
 
@@ -634,14 +587,17 @@ def test_boolean_constraint_deprecated_int():
     f(True)
     f(np.bool_(False))
 
+    # an int is also valid but deprecated
+    with pytest.warns(
+        FutureWarning, match="Passing an int for a boolean parameter is deprecated"
+    ):
+        f(1)
+
 
 def test_no_validation():
     """Check that validation can be skipped for a parameter."""
 
-    @validate_params(
-        {"param1": [int, None], "param2": "no_validation"},
-        prefer_skip_nested_validation=True,
-    )
+    @validate_params({"param1": [int, None], "param2": "no_validation"})
     def f(param1=None, param2=None):
         pass
 
@@ -722,7 +678,7 @@ def test_real_not_int():
 def test_skip_param_validation():
     """Check that param validation can be skipped using config_context."""
 
-    @validate_params({"a": [int]}, prefer_skip_nested_validation=True)
+    @validate_params({"a": [int]})
     def f(a):
         pass
 
@@ -738,7 +694,7 @@ def test_skip_param_validation():
 def test_skip_nested_validation(prefer_skip_nested_validation):
     """Check that nested validation can be skipped."""
 
-    @validate_params({"a": [int]}, prefer_skip_nested_validation=True)
+    @validate_params({"a": [int]})
     def f(a):
         pass
 

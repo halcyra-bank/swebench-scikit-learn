@@ -36,20 +36,22 @@ Hamming Loss).
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Eustache Diemert <eustache@diemert.fr>
+#          Maria Telenczuk <https://github.com/maikia>
+#          Guillaume Lemaitre <g.lemaitre58@gmail.com>
+# License: BSD 3 clause
 
 import time
-
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib.pyplot as plt
 
 from sklearn import datasets
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_squared_error
+from sklearn.svm import NuSVR
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import SGDClassifier
-from sklearn.metrics import hamming_loss, mean_squared_error
-from sklearn.model_selection import train_test_split
-from sklearn.svm import NuSVR
+from sklearn.metrics import hamming_loss
 
 # Initialize random generator
 np.random.seed(0)

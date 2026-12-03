@@ -7,8 +7,9 @@ This example shows how one can use :class:`~sklearn.preprocessing.KBinsDiscretiz
 to perform vector quantization on a set of toy image, the raccoon face.
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Gael Varoquaux
+#          Jaques Grobler
+# License: BSD 3 clause
 
 # %%
 # Original image
@@ -18,7 +19,13 @@ to perform vector quantization on a set of toy image, the raccoon face.
 # a couple of information regarding the image, such as the shape and data type used
 # to store the image.
 #
-from scipy.datasets import face
+# Note that depending of the SciPy version, we have to adapt the import since the
+# function returning the image is not located in the same module. Also, SciPy >= 1.10
+# requires the package `pooch` to be installed.
+try:  # Scipy >= 1.10
+    from scipy.datasets import face
+except ImportError:
+    from scipy.misc import face
 
 raccoon_face = face(gray=True)
 
@@ -28,7 +35,7 @@ print(f"The number of bytes taken in RAM is {raccoon_face.nbytes}")
 
 # %%
 # Thus the image is a 2D array of 768 pixels in height and 1024 pixels in width. Each
-# value is an 8-bit unsigned integer, which means that the image is encoded using 8
+# value is a 8-bit unsigned integer, which means that the image is encoded using 8
 # bits per pixel. The total memory usage of the image is 786 kilobytes (1 byte equals
 # 8 bits).
 #
@@ -70,10 +77,7 @@ from sklearn.preprocessing import KBinsDiscretizer
 
 n_bins = 8
 encoder = KBinsDiscretizer(
-    n_bins=n_bins,
-    encode="ordinal",
-    strategy="uniform",
-    random_state=0,
+    n_bins=n_bins, encode="ordinal", strategy="uniform", random_state=0
 )
 compressed_raccoon_uniform = encoder.fit_transform(raccoon_face.reshape(-1, 1)).reshape(
     raccoon_face.shape
@@ -118,10 +122,7 @@ for center in bin_center:
 # find a more optimal mapping.
 
 encoder = KBinsDiscretizer(
-    n_bins=n_bins,
-    encode="ordinal",
-    strategy="kmeans",
-    random_state=0,
+    n_bins=n_bins, encode="ordinal", strategy="kmeans", random_state=0
 )
 compressed_raccoon_kmeans = encoder.fit_transform(raccoon_face.reshape(-1, 1)).reshape(
     raccoon_face.shape

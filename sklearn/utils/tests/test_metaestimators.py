@@ -1,6 +1,6 @@
-import pickle
-
 import pytest
+
+import pickle
 
 from sklearn.utils.metaestimators import available_if
 

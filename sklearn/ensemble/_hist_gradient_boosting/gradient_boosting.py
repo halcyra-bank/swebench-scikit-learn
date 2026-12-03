@@ -1,19 +1,14 @@
 """Fast Gradient Boosting decision trees for classification and regression."""
+# Author: Nicolas Hug
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import itertools
-import math
 from abc import ABC, abstractmethod
-from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
-from numbers import Integral, Real
-from time import time
+import itertools
+from numbers import Real, Integral
 
 import numpy as np
-
-from sklearn._loss.loss import (
+from timeit import default_timer as time
+from ..._loss.loss import (
     _LOSSES,
     BaseLoss,
     HalfBinomialLoss,
@@ -22,60 +17,27 @@ from sklearn._loss.loss import (
     HalfPoissonLoss,
     PinballLoss,
 )
-from sklearn.base import (
-    BaseEstimator,
-    ClassifierMixin,
-    RegressorMixin,
-    _fit_context,
-    is_classifier,
-)
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble._hist_gradient_boosting._gradient_boosting import (
-    _update_raw_predictions,
-)
-from sklearn.ensemble._hist_gradient_boosting.binning import _BinMapper
-from sklearn.ensemble._hist_gradient_boosting.common import G_H_DTYPE, X_DTYPE, Y_DTYPE
-from sklearn.ensemble._hist_gradient_boosting.grower import TreeGrower
-from sklearn.metrics import check_scoring
-from sklearn.metrics._scorer import _SCORERS
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import FunctionTransformer, LabelEncoder, OrdinalEncoder
-from sklearn.utils import check_random_state, compute_sample_weight, resample
-from sklearn.utils._missing import is_scalar_nan
-from sklearn.utils._openmp_helpers import (
-    _openmp_effective_n_threads,
-    _openmp_uses_active_wait,
-)
-from sklearn.utils._param_validation import Interval, RealNotInt, StrOptions
-from sklearn.utils.multiclass import check_classification_targets
-from sklearn.utils.validation import (
-    _check_categorical_features,
-    _check_monotonic_cst,
-    _check_sample_weight,
-    _check_y,
-    check_array,
-    check_consistent_length,
+from ...base import BaseEstimator, RegressorMixin, ClassifierMixin, is_classifier
+from ...utils import check_random_state, resample, compute_sample_weight
+from ...utils.validation import (
     check_is_fitted,
-    validate_data,
+    check_consistent_length,
+    _check_sample_weight,
+    _check_monotonic_cst,
 )
+from ...utils._param_validation import Interval, StrOptions
+from ...utils._param_validation import RealNotInt
+from ...utils._openmp_helpers import _openmp_effective_n_threads
+from ...utils.multiclass import check_classification_targets
+from ...metrics import check_scoring
+from ...model_selection import train_test_split
+from ...preprocessing import LabelEncoder
+from ._gradient_boosting import _update_raw_predictions
+from .common import Y_DTYPE, X_DTYPE, G_H_DTYPE
 
-# Maximum number of threads of a `fit` call, by n_samples * n_features. Each
-# parallel region costs more with more threads, so the work per region only pays
-# for a few threads on small problems. Without active wait, idle threads sleep
-# between regions and waking them up is much more costly.
-_MAX_N_THREADS_ACTIVE_WAIT = (
-    (200_000, 4),
-    (5_000_000, 8),
-    (50_000_000, 16),
-    (75_000_000, 32),
-    (math.inf, 64),
-)
-_MAX_N_THREADS_PASSIVE_WAIT = (
-    (2_000_000, 1),
-    (20_000_000, 4),
-    (75_000_000, 8),
-    (math.inf, 16),
-)
+from .binning import _BinMapper
+from .grower import TreeGrower
+
 
 _LOSSES = _LOSSES.copy()
 _LOSSES.update(
@@ -93,23 +55,13 @@ def _update_leaves_values(loss, grower, y_true, raw_prediction, sample_weight):
     Update equals:
         loss.fit_intercept_only(y_true - raw_prediction)
 
-    This is only applied if loss.differentiable is False.
+    This is only applied if loss.need_update_leaves_values is True.
     Note: It only works, if the loss is a function of the residual, as is the
     case for AbsoluteError and PinballLoss. Otherwise, one would need to get
     the minimum of loss(y_true, raw_prediction + x) in x. A few examples:
       - AbsoluteError: median(y_true - raw_prediction).
       - PinballLoss: quantile(y_true - raw_prediction).
-
-    More background:
-    For the standard gradient descent method according to "Greedy Function
-    Approximation: A Gradient Boosting Machine" by Friedman, all loss functions but the
-    squared loss need a line search step. BaseHistGradientBoosting, however, implements
-    a so called Newton boosting where the trees are fitted to a 2nd order
-    approximations of the loss in terms of gradients and hessians. In this case, the
-    line search step is only necessary if the loss is not smooth, i.e. not
-    differentiable, which renders the 2nd order approximation invalid. In fact,
-    non-smooth losses arbitrarily set hessians to 1 and effectively use the standard
-    gradient descent method with line search.
+    See also notes about need_update_leaves_values in BaseLoss.
     """
     # TODO: Ideally this should be computed in parallel over the leaves using something
     # similar to _update_raw_predictions(), but this requires a cython version of
@@ -128,40 +80,6 @@ def _update_leaves_values(loss, grower, y_true, raw_prediction, sample_weight):
         # Note that the regularization is ignored here
 
 
-@contextmanager
-def _patch_raw_predict(estimator, raw_predictions):
-    """Context manager that patches _raw_predict to return raw_predictions.
-
-    `raw_predictions` is typically a precomputed array to avoid redundant
-    state-wise computations fitting with early stopping enabled: in this case
-    `raw_predictions` is incrementally updated whenever we add a tree to the
-    boosted ensemble.
-
-    Note: this makes fitting HistGradientBoosting* models inherently non thread
-    safe at fit time. However thread-safety at fit time was never guaranteed nor
-    enforced for scikit-learn estimators in general.
-
-    Thread-safety at prediction/transform time is another matter as those
-    operations are typically side-effect free and therefore often thread-safe by
-    default for most scikit-learn models and would like to keep it that way.
-    Therefore this context manager should only be used at fit time.
-
-    TODO: in the future, we could explore the possibility to extend the scorer
-    public API to expose a way to compute vales from raw predictions. That would
-    probably require also making the scorer aware of the inverse link function
-    used by the estimator which is typically private API for now, hence the need
-    for this patching mechanism.
-    """
-    orig_raw_predict = estimator._raw_predict
-
-    def _patched_raw_predicts(*args, **kwargs):
-        return raw_predictions
-
-    estimator._raw_predict = _patched_raw_predicts
-    yield estimator
-    estimator._raw_predict = orig_raw_predict
-
-
 class BaseHistGradientBoosting(BaseEstimator, ABC):
     """Base class for histogram-based gradient boosting estimators."""
 
@@ -173,7 +91,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         "max_depth": [Interval(Integral, 1, None, closed="left"), None],
         "min_samples_leaf": [Interval(Integral, 1, None, closed="left")],
         "l2_regularization": [Interval(Real, 0, None, closed="left")],
-        "max_features": [Interval(RealNotInt, 0, 1, closed="right")],
         "monotonic_cst": ["array-like", dict, None],
         "interaction_cst": [
             list,
@@ -189,7 +106,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         ],
         "tol": [Interval(Real, 0, None, closed="left")],
         "max_bins": [Interval(Integral, 2, 255, closed="both")],
-        "categorical_features": ["array-like", StrOptions({"from_dtype"}), None],
+        "categorical_features": ["array-like", None],
         "warm_start": ["boolean"],
         "early_stopping": [StrOptions({"auto"}), "boolean"],
         "scoring": [str, callable, None],
@@ -208,7 +125,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         max_depth,
         min_samples_leaf,
         l2_regularization,
-        max_features,
         max_bins,
         categorical_features,
         monotonic_cst,
@@ -229,7 +145,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         self.max_depth = max_depth
         self.min_samples_leaf = min_samples_leaf
         self.l2_regularization = l2_regularization
-        self.max_features = max_features
         self.max_bins = max_bins
         self.monotonic_cst = monotonic_cst
         self.interaction_cst = interaction_cst
@@ -261,119 +176,128 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         """
         return sample_weight
 
-    def _preprocess_X(self, X, *, reset):
-        """Preprocess and validate X.
+    def _check_categories(self, X):
+        """Check and validate categorical features in X
 
-        Parameters
-        ----------
-        X : {array-like, pandas DataFrame} of shape (n_samples, n_features)
-            Input data.
-
-        reset : bool
-            Whether to reset the `n_features_in_` and `feature_names_in_ attributes.
-
-        Returns
-        -------
-        X : ndarray of shape (n_samples, n_features)
-            Validated input data.
-
-        known_categories : list of ndarray of shape (n_categories,)
-            List of known categories for each categorical feature.
+        Return
+        ------
+        is_categorical : ndarray of shape (n_features,) or None, dtype=bool
+            Indicates whether a feature is categorical. If no feature is
+            categorical, this is None.
+        known_categories : list of size n_features or None
+            The list contains, for each feature:
+                - an array of shape (n_categories,) with the unique cat values
+                - None if the feature is not categorical
+            None if no feature is categorical.
         """
-        # If there is a preprocessor, we let the preprocessor handle the validation.
-        # Otherwise, we validate the data ourselves.
-        check_X_kwargs = dict(dtype=[X_DTYPE], ensure_all_finite=False)
-        if not reset:
-            if self._preprocessor is None:
-                return validate_data(self, X, reset=False, **check_X_kwargs)
-            return self._preprocessor.transform(X)
+        if self.categorical_features is None:
+            return None, None
 
-        # At this point, reset is False, which runs during `fit`.
-        self.is_categorical_ = _check_categorical_features(X, self.categorical_features)
+        categorical_features = np.asarray(self.categorical_features)
 
-        if self.is_categorical_ is None:
-            self._preprocessor = None
-            self._is_categorical_remapped = None
+        if categorical_features.size == 0:
+            return None, None
 
-            X = validate_data(self, X, **check_X_kwargs)
-            return X, None
+        if categorical_features.dtype.kind not in ("i", "b", "U", "O"):
+            raise ValueError(
+                "categorical_features must be an array-like of bool, int or "
+                f"str, got: {categorical_features.dtype.name}."
+            )
+
+        if categorical_features.dtype.kind == "O":
+            types = set(type(f) for f in categorical_features)
+            if types != {str}:
+                raise ValueError(
+                    "categorical_features must be an array-like of bool, int or "
+                    f"str, got: {', '.join(sorted(t.__name__ for t in types))}."
+                )
 
         n_features = X.shape[1]
-        ordinal_encoder = OrdinalEncoder(
-            categories="auto",
-            handle_unknown="use_encoded_value",
-            unknown_value=np.nan,
-            encoded_missing_value=np.nan,
-            dtype=X_DTYPE,
-        )
 
-        check_X = partial(check_array, **check_X_kwargs)
-        numerical_preprocessor = FunctionTransformer(check_X)
-        self._preprocessor = ColumnTransformer(
-            [
-                ("encoder", ordinal_encoder, self.is_categorical_),
-                ("numerical", numerical_preprocessor, ~self.is_categorical_),
-            ]
-        )
-        self._preprocessor.set_output(transform="default")
-        X = self._preprocessor.fit_transform(X)
-        # check categories found by the OrdinalEncoder and get their encoded values
-        known_categories = self._check_categories()
-        self.n_features_in_ = self._preprocessor.n_features_in_
-        with suppress(AttributeError):
-            self.feature_names_in_ = self._preprocessor.feature_names_in_
-
-        # The ColumnTransformer's output places the categorical features at the
-        # beginning
-        categorical_remapped = np.zeros(n_features, dtype=bool)
-        categorical_remapped[self._preprocessor.output_indices_["encoder"]] = True
-        self._is_categorical_remapped = categorical_remapped
-
-        return X, known_categories
-
-    def _check_categories(self):
-        """Check categories found by the preprocessor and return their encoded values.
-
-        Returns a list of length ``self.n_features_in_``, with one entry per
-        input feature.
-
-        For non-categorical features, the corresponding entry is ``None``.
-
-        For categorical features, the corresponding entry is an array
-        containing the categories as encoded by the preprocessor (an
-        ``OrdinalEncoder``), excluding missing values. The entry is therefore
-        ``np.arange(n_categories)`` where ``n_categories`` is the number of
-        unique values in the considered feature column, after removing missing
-        values.
-
-        If ``n_categories > self.max_bins`` for any feature, a ``ValueError``
-        is raised.
-        """
-        encoder = self._preprocessor.named_transformers_["encoder"]
-        known_categories = [None] * self._preprocessor.n_features_in_
-        categorical_column_indices = np.arange(self._preprocessor.n_features_in_)[
-            self._preprocessor.output_indices_["encoder"]
-        ]
-        for feature_idx, categories in zip(
-            categorical_column_indices, encoder.categories_
-        ):
-            # OrdinalEncoder always puts np.nan as the last category if the
-            # training data has missing values. Here we remove it because it is
-            # already added by the _BinMapper.
-            if len(categories) and is_scalar_nan(categories[-1]):
-                categories = categories[:-1]
-            if categories.size > self.max_bins:
-                try:
-                    feature_name = repr(encoder.feature_names_in_[feature_idx])
-                except AttributeError:
-                    feature_name = f"at index {feature_idx}"
+        if categorical_features.dtype.kind in ("U", "O"):
+            # check for feature names
+            if not hasattr(self, "feature_names_in_"):
                 raise ValueError(
-                    f"Categorical feature {feature_name} is expected to "
-                    f"have a cardinality <= {self.max_bins} but actually "
-                    f"has a cardinality of {categories.size}."
+                    "categorical_features should be passed as an array of "
+                    "integers or as a boolean mask when the model is fitted "
+                    "on data without feature names."
                 )
-            known_categories[feature_idx] = np.arange(len(categories), dtype=X_DTYPE)
-        return known_categories
+            is_categorical = np.zeros(n_features, dtype=bool)
+            feature_names = self.feature_names_in_.tolist()
+            for feature_name in categorical_features:
+                try:
+                    is_categorical[feature_names.index(feature_name)] = True
+                except ValueError as e:
+                    raise ValueError(
+                        f"categorical_features has a item value '{feature_name}' "
+                        "which is not a valid feature name of the training "
+                        f"data. Observed feature names: {feature_names}"
+                    ) from e
+        elif categorical_features.dtype.kind == "i":
+            # check for categorical features as indices
+            if (
+                np.max(categorical_features) >= n_features
+                or np.min(categorical_features) < 0
+            ):
+                raise ValueError(
+                    "categorical_features set as integer "
+                    "indices must be in [0, n_features - 1]"
+                )
+            is_categorical = np.zeros(n_features, dtype=bool)
+            is_categorical[categorical_features] = True
+        else:
+            if categorical_features.shape[0] != n_features:
+                raise ValueError(
+                    "categorical_features set as a boolean mask "
+                    "must have shape (n_features,), got: "
+                    f"{categorical_features.shape}"
+                )
+            is_categorical = categorical_features
+
+        if not np.any(is_categorical):
+            return None, None
+
+        # Compute the known categories in the training data. We cannot do this
+        # in the BinMapper because it only gets a fraction of the training data
+        # when early stopping is enabled.
+        known_categories = []
+
+        for f_idx in range(n_features):
+            if is_categorical[f_idx]:
+                categories = np.unique(X[:, f_idx])
+                missing = np.isnan(categories)
+                if missing.any():
+                    categories = categories[~missing]
+
+                # Treat negative values for categorical features as missing values.
+                negative_categories = categories < 0
+                if negative_categories.any():
+                    categories = categories[~negative_categories]
+
+                if hasattr(self, "feature_names_in_"):
+                    feature_name = f"'{self.feature_names_in_[f_idx]}'"
+                else:
+                    feature_name = f"at index {f_idx}"
+
+                if categories.size > self.max_bins:
+                    raise ValueError(
+                        f"Categorical feature {feature_name} is expected to "
+                        f"have a cardinality <= {self.max_bins} but actually "
+                        f"has a cardinality of {categories.size}."
+                    )
+
+                if (categories >= self.max_bins).any():
+                    raise ValueError(
+                        f"Categorical feature {feature_name} is expected to "
+                        f"be encoded with values < {self.max_bins} but the "
+                        "largest value for the encoded categories is "
+                        f"{categories.max()}."
+                    )
+            else:
+                categories = None
+            known_categories.append(categories)
+
+        return is_categorical, known_categories
 
     def _check_interaction_cst(self, n_features):
         """Check and validation for interaction constraints."""
@@ -412,17 +336,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
         return constraints
 
-    @_fit_context(prefer_skip_nested_validation=True)
-    def fit(
-        self,
-        X,
-        y,
-        sample_weight=None,
-        *,
-        X_val=None,
-        y_val=None,
-        sample_weight_val=None,
-    ):
+    def fit(self, X, y, sample_weight=None):
         """Fit the gradient boosting model.
 
         Parameters
@@ -436,41 +350,22 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         sample_weight : array-like of shape (n_samples,) default=None
             Weights of training data.
 
-        X_val : array-like of shape (n_val, n_features)
-            Additional sample of features for validation used in early stopping.
-
-            To pass `X_val` through a :class:`~pipeline.Pipeline`, enable metadata
-            routing. The pipeline then transforms `X_val` like `X` by default (see
-            `transform_input`). Enable auto-requests as well if you want `X_val`,
-            `y_val` and `sample_weight_val` requested without `set_fit_request`. See
-            :ref:`metadata_routing_auto_request_user` and
-            :ref:`sphx_glr_auto_examples_compose_plot_metadata_routing_validation_set.py`.
-
-            .. versionadded:: 1.7
-
-        y_val : array-like of shape (n_samples,)
-            Additional sample of target values for validation used in early stopping.
-
-            .. versionadded:: 1.7
-
-        sample_weight_val : array-like of shape (n_samples,) default=None
-            Additional weights for validation used in early stopping.
-
-            .. versionadded:: 1.7
+            .. versionadded:: 0.23
 
         Returns
         -------
         self : object
             Fitted estimator.
         """
+        self._validate_params()
+
         fit_start_time = time()
         acc_find_split_time = 0.0  # time spent finding the best splits
         acc_apply_split_time = 0.0  # time spent splitting nodes
         acc_compute_hist_time = 0.0  # time spent computing histograms
         # time spent predicting X for gradient and hessians update
         acc_prediction_time = 0.0
-        X, known_categories = self._preprocess_X(X, reset=True)
-        y = _check_y(y, estimator=self)
+        X, y = self._validate_data(X, y, dtype=[X_DTYPE], force_all_finite=False)
         y = self._encode_y(y)
         check_consistent_length(X, y)
         # Do not create unit sample weights by default to later skip some
@@ -482,56 +377,21 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
         sample_weight = self._finalize_sample_weight(sample_weight, y)
 
-        validation_data_provided = X_val is not None or y_val is not None
-        if validation_data_provided:
-            if y_val is None:
-                raise ValueError("X_val is provided, but y_val was not provided.")
-            if X_val is None:
-                raise ValueError("y_val is provided, but X_val was not provided.")
-            X_val = self._preprocess_X(X_val, reset=False)
-            y_val = _check_y(y_val, estimator=self)
-            y_val = self._encode_y_val(y_val)
-            check_consistent_length(X_val, y_val)
-            if sample_weight_val is not None:
-                sample_weight_val = _check_sample_weight(
-                    sample_weight_val, X_val, dtype=np.float64
-                )
-            if self.early_stopping is False:
-                raise ValueError(
-                    "X_val and y_val are passed to fit while at the same time "
-                    "early_stopping is False. When passing X_val and y_val to fit,"
-                    "early_stopping should be set to either 'auto' or True."
-                )
-
-        # Note: At this point, we could delete self._label_encoder if it exists.
-        # But we don't to keep the code even simpler.
-
         rng = check_random_state(self.random_state)
 
-        # When warm starting, we want to reuse the same seed that was used
-        # the first time fit was called (e.g. train/val split).
-        # For feature subsampling, we want to continue with the rng we started with.
-        if not self.warm_start or not self._is_fitted():
+        # When warm starting, we want to re-use the same seed that was used
+        # the first time fit was called (e.g. for subsampling or for the
+        # train/val split).
+        if not (self.warm_start and self._is_fitted()):
             self._random_seed = rng.randint(np.iinfo(np.uint32).max, dtype="u8")
-            feature_subsample_seed = rng.randint(np.iinfo(np.uint32).max, dtype="u8")
-            self._feature_subsample_rng = np.random.default_rng(feature_subsample_seed)
 
         self._validate_parameters()
         monotonic_cst = _check_monotonic_cst(self, self.monotonic_cst)
-        # _preprocess_X places the categorical features at the beginning,
-        # change the order of monotonic_cst accordingly
-        if self.is_categorical_ is not None:
-            monotonic_cst_remapped = np.concatenate(
-                (
-                    monotonic_cst[self.is_categorical_],
-                    monotonic_cst[~self.is_categorical_],
-                )
-            )
-        else:
-            monotonic_cst_remapped = monotonic_cst
 
         # used for validation in predict
         n_samples, self._n_features = X.shape
+
+        self.is_categorical_, known_categories = self._check_categories(X)
 
         # Encode constraints into a list of sets of features indices (integers).
         interaction_cst = self._check_interaction_cst(self._n_features)
@@ -548,7 +408,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
         # `_openmp_effective_n_threads` is used to take cgroups CPU quotes
         # into account when determine the maximum number of threads to use.
-        max_n_threads = _openmp_effective_n_threads()
+        n_threads = _openmp_effective_n_threads()
 
         if isinstance(self.loss, str):
             self._loss = self._get_loss(sample_weight=sample_weight)
@@ -556,19 +416,13 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
             self._loss = self.loss
 
         if self.early_stopping == "auto":
-            self.do_early_stopping_ = n_samples > 10_000 or validation_data_provided
+            self.do_early_stopping_ = n_samples > 10000
         else:
             self.do_early_stopping_ = self.early_stopping
 
         # create validation data if needed
-        self._use_validation_data = (
-            self.validation_fraction is not None or validation_data_provided
-        )
-        if (
-            self.do_early_stopping_
-            and self._use_validation_data
-            and not validation_data_provided
-        ):
+        self._use_validation_data = self.validation_fraction is not None
+        if self.do_early_stopping_ and self._use_validation_data:
             # stratify for classification
             # instead of checking predict_proba, loss.n_classes >= 2 would also work
             stratify = y if hasattr(self._loss, "predict_proba") else None
@@ -606,8 +460,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                 )
         else:
             X_train, y_train, sample_weight_train = X, y, sample_weight
-            if not validation_data_provided:
-                X_val = y_val = sample_weight_val = None
+            X_val = y_val = sample_weight_val = None
 
         # Bin the data
         # For ease of use of the API, the user-facing GBDT classes accept the
@@ -620,31 +473,16 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         n_bins = self.max_bins + 1  # + 1 for missing values
         self._bin_mapper = _BinMapper(
             n_bins=n_bins,
-            is_categorical=self._is_categorical_remapped,
+            is_categorical=self.is_categorical_,
             known_categories=known_categories,
             random_state=self._random_seed,
-            max_n_threads=max_n_threads,
+            n_threads=n_threads,
         )
-        X_binned_train = self._bin_data(
-            X_train, sample_weight_train, is_training_data=True
-        )
+        X_binned_train = self._bin_data(X_train, is_training_data=True)
         if X_val is not None:
-            X_binned_val = self._bin_data(
-                X_val, sample_weight_val, is_training_data=False
-            )
+            X_binned_val = self._bin_data(X_val, is_training_data=False)
         else:
             X_binned_val = None
-
-        n_samples, n_features = X_binned_train.shape
-
-        n_threads = self._get_heuristic_optimal_n_threads(
-            max_n_threads,
-            n_samples,
-            n_features,
-        )
-        # Only matters with several threads, in which case the heuristic above
-        # already ran the (cached) detection.
-        active_wait = n_threads > 1 and _openmp_uses_active_wait()
 
         # Uses binned data to check for missing values
         has_missing_values = (
@@ -656,10 +494,8 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         if self.verbose:
             print("Fitting gradient boosted rounds:")
 
-        scoring_is_predefined_string = self.scoring in _SCORERS
-        need_raw_predictions_val = X_binned_val is not None and (
-            scoring_is_predefined_string or self.scoring == "loss"
-        )
+        n_samples = X_binned_train.shape[0]
+
         # First time calling fit, or no warm start
         if not (self._is_fitted() and self.warm_start):
             # Clear random state and score attributes
@@ -687,7 +523,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
             # Initialize structures and attributes related to early stopping
             self._scorer = None  # set if scoring != loss
-            raw_predictions_val = None  # set if use val and scoring is a string
+            raw_predictions_val = None  # set if scoring == loss and use val
             self.train_score_ = []
             self.validation_score_ = []
 
@@ -695,24 +531,24 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                 # populate train_score and validation_score with the
                 # predictions of the initial model (before the first tree)
 
-                # Create raw_predictions_val for storing the raw predictions of
-                # the validation data.
-                if need_raw_predictions_val:
-                    raw_predictions_val = np.zeros(
-                        shape=(X_binned_val.shape[0], self.n_trees_per_iteration_),
-                        dtype=self._baseline_prediction.dtype,
-                        order="F",
-                    )
-
-                    raw_predictions_val += self._baseline_prediction
-
                 if self.scoring == "loss":
                     # we're going to compute scoring w.r.t the loss. As losses
                     # take raw predictions as input (unlike the scorers), we
                     # can optimize a bit and avoid repeating computing the
-                    # predictions of the previous trees. We'll reuse
+                    # predictions of the previous trees. We'll re-use
                     # raw_predictions (as it's needed for training anyway) for
-                    # evaluating the training loss.
+                    # evaluating the training loss, and create
+                    # raw_predictions_val for storing the raw predictions of
+                    # the validation data.
+
+                    if self._use_validation_data:
+                        raw_predictions_val = np.zeros(
+                            shape=(X_binned_val.shape[0], self.n_trees_per_iteration_),
+                            dtype=self._baseline_prediction.dtype,
+                            order="F",
+                        )
+
+                        raw_predictions_val += self._baseline_prediction
 
                     self._check_early_stopping_loss(
                         raw_predictions=raw_predictions,
@@ -737,23 +573,9 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                         X_binned_small_train,
                         y_small_train,
                         sample_weight_small_train,
-                        indices_small_train,
                     ) = self._get_small_trainset(
-                        X_binned_train,
-                        y_train,
-                        sample_weight_train,
-                        self._random_seed,
+                        X_binned_train, y_train, sample_weight_train, self._random_seed
                     )
-
-                    # If the scorer is a predefined string, then we optimize
-                    # the evaluation by reusing the incrementally updated raw
-                    # predictions.
-                    if scoring_is_predefined_string:
-                        raw_predictions_small_train = raw_predictions[
-                            indices_small_train
-                        ]
-                    else:
-                        raw_predictions_small_train = None
 
                     self._check_early_stopping_scorer(
                         X_binned_small_train,
@@ -762,8 +584,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                         X_binned_val,
                         y_val,
                         sample_weight_val,
-                        raw_predictions_small_train=raw_predictions_small_train,
-                        raw_predictions_val=raw_predictions_val,
                     )
             begin_at_stage = 0
 
@@ -783,7 +603,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
             # Compute raw predictions
             raw_predictions = self._raw_predict(X_binned_train, n_threads=n_threads)
-            if self.do_early_stopping_ and need_raw_predictions_val:
+            if self.do_early_stopping_ and self._use_validation_data:
                 raw_predictions_val = self._raw_predict(
                     X_binned_val, n_threads=n_threads
                 )
@@ -796,7 +616,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                     X_binned_small_train,
                     y_small_train,
                     sample_weight_small_train,
-                    indices_small_train,
                 ) = self._get_small_trainset(
                     X_binned_train, y_train, sample_weight_train, self._random_seed
                 )
@@ -806,12 +625,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
             begin_at_stage = self.n_iter_
 
-        # Allocate arrays only once for reuse in every boosting round. They are used in
-        # Splitter, passed to it via TreeGrower.
-        partition_buffer = np.empty(n_samples, dtype=np.uint32)
-        left_indices_buffer = np.empty(n_samples, dtype=np.uint32)
-        right_indices_buffer = np.empty(n_samples, dtype=np.uint32)
-
         # initialize gradients and hessians (empty arrays).
         # shape = (n_samples, n_trees_per_iteration).
         gradient, hessian = self._loss.init_gradient_and_hessian(
@@ -819,7 +632,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         )
 
         for iteration in range(begin_at_stage, self.max_iter):
-            if self.verbose >= 2:
+            if self.verbose:
                 iteration_start_time = time()
                 print(
                     "[{}/{}] ".format(iteration + 1, self.max_iter), end="", flush=True
@@ -867,21 +680,15 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                     n_bins=n_bins,
                     n_bins_non_missing=self._bin_mapper.n_bins_non_missing_,
                     has_missing_values=has_missing_values,
-                    is_categorical=self._is_categorical_remapped,
-                    monotonic_cst=monotonic_cst_remapped,
+                    is_categorical=self.is_categorical_,
+                    monotonic_cst=monotonic_cst,
                     interaction_cst=interaction_cst,
                     max_leaf_nodes=self.max_leaf_nodes,
                     max_depth=self.max_depth,
                     min_samples_leaf=self.min_samples_leaf,
                     l2_regularization=self.l2_regularization,
-                    feature_fraction_per_split=self.max_features,
-                    rng=self._feature_subsample_rng,
                     shrinkage=self.learning_rate,
                     n_threads=n_threads,
-                    active_wait=active_wait,
-                    partition_buffer=partition_buffer,
-                    left_indices_buffer=left_indices_buffer,
-                    right_indices_buffer=right_indices_buffer,
                 )
                 grower.grow()
 
@@ -889,7 +696,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                 acc_find_split_time += grower.total_find_split_time
                 acc_compute_hist_time += grower.total_compute_hist_time
 
-                if not self._loss.differentiable:
+                if self._loss.need_update_leaves_values:
                     _update_leaves_values(
                         loss=self._loss,
                         grower=grower,
@@ -912,16 +719,16 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
             should_early_stop = False
             if self.do_early_stopping_:
-                # Update raw_predictions_val with the newest tree(s)
-                if need_raw_predictions_val:
-                    for k, pred in enumerate(self._predictors[-1]):
-                        raw_predictions_val[:, k] += pred.predict_binned(
-                            X_binned_val,
-                            self._bin_mapper.missing_values_bin_idx_,
-                            n_threads,
-                        )
-
                 if self.scoring == "loss":
+                    # Update raw_predictions_val with the newest tree(s)
+                    if self._use_validation_data:
+                        for k, pred in enumerate(self._predictors[-1]):
+                            raw_predictions_val[:, k] += pred.predict_binned(
+                                X_binned_val,
+                                self._bin_mapper.missing_values_bin_idx_,
+                                n_threads,
+                            )
+
                     should_early_stop = self._check_early_stopping_loss(
                         raw_predictions=raw_predictions,
                         y_train=y_train,
@@ -933,15 +740,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                     )
 
                 else:
-                    # If the scorer is a predefined string, then we optimize the
-                    # evaluation by reusing the incrementally computed raw predictions.
-                    if scoring_is_predefined_string:
-                        raw_predictions_small_train = raw_predictions[
-                            indices_small_train
-                        ]
-                    else:
-                        raw_predictions_small_train = None
-
                     should_early_stop = self._check_early_stopping_scorer(
                         X_binned_small_train,
                         y_small_train,
@@ -949,11 +747,9 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
                         X_binned_val,
                         y_val,
                         sample_weight_val,
-                        raw_predictions_small_train=raw_predictions_small_train,
-                        raw_predictions_val=raw_predictions_val,
                     )
 
-            if self.verbose >= 2:
+            if self.verbose:
                 self._print_iteration_stats(iteration_start_time)
 
             # maybe we could also early stop if all the trees are stumps?
@@ -1000,73 +796,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         del self._in_fit  # hard delete so we're sure it can't be used anymore
         return self
 
-    @staticmethod
-    def _get_heuristic_optimal_n_threads(max_n_threads, n_samples, n_features):
-        """Number of threads for all the OpenMP parallel regions of `fit`.
-
-        A `fit` call uses the same thread count in all its parallel regions
-        (gradients and hessians, histograms, split finding, sample partitioning,
-        raw predictions updates): changing it from one region to the next has
-        been observed to be much slower. A single value must therefore suit both
-        feature-wise regions (e.g. building histograms) and sample-wise regions
-        (e.g. partitioning samples after a split).
-
-        Using the maximum number of available threads regardless of the size of
-        the workload can be counter-productive: parallelizing over very few
-        features or samples adds thread-management overhead that outweighs the
-        benefit. This caps ``max_n_threads`` based on the size of the data, then
-        balances it against ``n_features`` (so that threads are not left idle or
-        unevenly loaded) and ``n_samples``.
-
-        Within that fixed thread count, `Splitter.split_indices` and
-        `Splitter.find_node_split` still run serially when the workload of the
-        node at hand is too small, a cheap per-node decision.
-        """
-        n_values = n_samples * n_features
-
-        # For very small problems, multi-threading is always counter-productive.
-        # Checked before calling _openmp_uses_active_wait, which spawns a
-        # subprocess on its first call.
-        if max_n_threads == 1 or n_values <= 20_000:
-            return 1
-
-        active_wait = _openmp_uses_active_wait()
-        max_n_threads_by_size = (
-            _MAX_N_THREADS_ACTIVE_WAIT if active_wait else _MAX_N_THREADS_PASSIVE_WAIT
-        )
-        max_n_threads = min(
-            max_n_threads,
-            next(cap for limit, cap in max_n_threads_by_size if n_values <= limit),
-        )
-
-        # This two-step formula minimizes the number of threads while
-        # preserving the maximum number of features processed by each thread
-        # under a static schedule. That makes feature-wise parallel regions
-        # faster: the maximum workload per thread stays the same but there are
-        # fewer threads to coordinate.
-
-        # 1) First, compute the maximum number of features a thread would
-        # process if we were to use max_n_threads threads.
-        n_features_per_thread = math.ceil(n_features / max_n_threads)
-
-        # 2) Then, derive how many threads are actually needed to cover
-        # n_features with that many features per thread. This can intentionally
-        # be lower than min(n_features, max_n_threads), avoiding threads with
-        # little to no work.
-        n_threads_for_features = math.ceil(n_features / n_features_per_thread)
-
-        if not active_wait:
-            return n_threads_for_features
-
-        # Very empirical: more samples warrant more threads when
-        # sample-wise parallel regions start to dominate which could be the
-        # case on datasets with small number of features but very large
-        # numbers of data points.
-        n_threads_for_samples = min(0.1 * math.pow(n_samples, 1 / 3), max_n_threads)
-        heuristic_n_threads = max(n_threads_for_features, n_threads_for_samples)
-
-        return round(heuristic_n_threads)
-
     def _is_fitted(self):
         return len(getattr(self, "_predictors", [])) > 0
 
@@ -1101,14 +830,9 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
             else:
                 sample_weight_small_train = None
             X_binned_small_train = np.ascontiguousarray(X_binned_small_train)
-            return (
-                X_binned_small_train,
-                y_small_train,
-                sample_weight_small_train,
-                indices,
-            )
+            return (X_binned_small_train, y_small_train, sample_weight_small_train)
         else:
-            return X_binned_train, y_train, sample_weight_train, slice(None)
+            return X_binned_train, y_train, sample_weight_train
 
     def _check_early_stopping_scorer(
         self,
@@ -1118,8 +842,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         X_binned_val,
         y_val,
         sample_weight_val,
-        raw_predictions_small_train=None,
-        raw_predictions_val=None,
     ):
         """Check if fitting should be early-stopped based on scorer.
 
@@ -1128,38 +850,34 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         if is_classifier(self):
             y_small_train = self.classes_[y_small_train.astype(int)]
 
-        self.train_score_.append(
-            self._score_with_raw_predictions(
-                X_binned_small_train,
-                y_small_train,
-                sample_weight_small_train,
-                raw_predictions_small_train,
+        if sample_weight_small_train is None:
+            self.train_score_.append(
+                self._scorer(self, X_binned_small_train, y_small_train)
             )
-        )
+        else:
+            self.train_score_.append(
+                self._scorer(
+                    self,
+                    X_binned_small_train,
+                    y_small_train,
+                    sample_weight=sample_weight_small_train,
+                )
+            )
 
         if self._use_validation_data:
             if is_classifier(self):
                 y_val = self.classes_[y_val.astype(int)]
-            self.validation_score_.append(
-                self._score_with_raw_predictions(
-                    X_binned_val, y_val, sample_weight_val, raw_predictions_val
+            if sample_weight_val is None:
+                self.validation_score_.append(self._scorer(self, X_binned_val, y_val))
+            else:
+                self.validation_score_.append(
+                    self._scorer(
+                        self, X_binned_val, y_val, sample_weight=sample_weight_val
+                    )
                 )
-            )
             return self._should_stop(self.validation_score_)
         else:
             return self._should_stop(self.train_score_)
-
-    def _score_with_raw_predictions(self, X, y, sample_weight, raw_predictions=None):
-        if raw_predictions is None:
-            patcher_raw_predict = nullcontext()
-        else:
-            patcher_raw_predict = _patch_raw_predict(self, raw_predictions)
-
-        with patcher_raw_predict:
-            if sample_weight is None:
-                return self._scorer(self, X, y)
-            else:
-                return self._scorer(self, X, y, sample_weight=sample_weight)
 
     def _check_early_stopping_loss(
         self,
@@ -1215,7 +933,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         recent_improvements = [score > reference_score for score in recent_scores]
         return not any(recent_improvements)
 
-    def _bin_data(self, X, sample_weight, is_training_data):
+    def _bin_data(self, X, is_training_data):
         """Bin data X.
 
         If is_training_data, then fit the _bin_mapper attribute.
@@ -1231,9 +949,7 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
             )
         tic = time()
         if is_training_data:
-            X_binned = self._bin_mapper.fit_transform(
-                X, sample_weight=sample_weight
-            )  # F-aligned array
+            X_binned = self._bin_mapper.fit_transform(X)  # F-aligned array
         else:
             X_binned = self._bin_mapper.transform(X)  # F-aligned array
             # We convert the array to C-contiguous since predicting is faster
@@ -1307,11 +1023,17 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         raw_predictions : array, shape (n_samples, n_trees_per_iteration)
             The raw predicted values.
         """
-        check_is_fitted(self)
         is_binned = getattr(self, "_in_fit", False)
         if not is_binned:
-            X = self._preprocess_X(X, reset=False)
-
+            X = self._validate_data(
+                X, dtype=X_DTYPE, force_all_finite=False, reset=False
+            )
+        check_is_fitted(self)
+        if X.shape[1] != self._n_features:
+            raise ValueError(
+                "X has {} features but this estimator was trained with "
+                "{} features.".format(X.shape[1], self._n_features)
+            )
         n_samples = X.shape[0]
         raw_predictions = np.zeros(
             shape=(n_samples, self.n_trees_per_iteration_),
@@ -1372,8 +1094,8 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
             The raw predictions of the input samples. The order of the
             classes corresponds to that in the attribute :term:`classes_`.
         """
+        X = self._validate_data(X, dtype=X_DTYPE, force_all_finite=False, reset=False)
         check_is_fitted(self)
-        X = self._preprocess_X(X, reset=False)
         if X.shape[1] != self._n_features:
             raise ValueError(
                 "X has {} features but this estimator was trained with "
@@ -1406,10 +1128,10 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
         Parameters
         ----------
-        grid : ndarray, shape (n_samples, n_target_features), dtype=np.float32
+        grid : ndarray, shape (n_samples, n_target_features)
             The grid points on which the partial dependence should be
             evaluated.
-        target_features : ndarray, shape (n_target_features), dtype=np.intp
+        target_features : ndarray, shape (n_target_features)
             The set of target features for which the partial dependence
             should be evaluated.
 
@@ -1432,7 +1154,6 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
         averaged_predictions = np.zeros(
             (self.n_trees_per_iteration_, grid.shape[0]), dtype=Y_DTYPE
         )
-        target_features = np.asarray(target_features, dtype=np.intp, order="C")
 
         for predictors_of_ith_iteration in self._predictors:
             for k, predictor in enumerate(predictors_of_ith_iteration):
@@ -1444,10 +1165,8 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
         return averaged_predictions
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.allow_nan = True
-        return tags
+    def _more_tags(self):
+        return {"allow_nan": True}
 
     @abstractmethod
     def _get_loss(self, sample_weight):
@@ -1455,33 +1174,13 @@ class BaseHistGradientBoosting(BaseEstimator, ABC):
 
     @abstractmethod
     def _encode_y(self, y=None):
-        pass  # pragma: no cover
-
-    @abstractmethod
-    def _encode_y_val(self, y=None):
-        pass  # pragma: no cover
+        pass
 
     @property
     def n_iter_(self):
         """Number of iterations of the boosting process."""
         check_is_fitted(self)
         return len(self._predictors)
-
-    def get_metadata_routing(self):
-        """Get metadata routing of this object.
-
-        Please check :ref:`User Guide <metadata_routing>` on how the routing mechanism
-        works.
-
-        Returns
-        -------
-        routing : MetadataRequest
-            A :class:`~sklearn.utils.metadata_routing.MetadataRequest` encapsulating
-            routing information.
-        """
-        requests = super().get_metadata_routing()
-        requests.fit.add_auto_request("X_val", "y_val", "sample_weight_val")
-        return requests
 
 
 class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
@@ -1498,13 +1197,13 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
     assigned to the left or right child consequently. If no missing values
     were encountered for a given feature during training, then samples with
     missing values are mapped to whichever child has the most samples.
-    See :ref:`sphx_glr_auto_examples_ensemble_plot_hgbt_regression.py` for a
-    usecase example of this feature.
 
     This implementation is inspired by
-    `LightGBM <https://github.com/lightgbm-org/LightGBM>`_.
+    `LightGBM <https://github.com/Microsoft/LightGBM>`_.
 
     Read more in the :ref:`User Guide <histogram_based_gradient_boosting>`.
+
+    .. versionadded:: 0.21
 
     Parameters
     ----------
@@ -1517,6 +1216,9 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         "gamma" and "poisson" losses internally use a log-link, "gamma"
         requires ``y > 0`` and "poisson" requires ``y >= 0``.
         "quantile" uses the pinball loss.
+
+        .. versionchanged:: 0.23
+           Added option 'poisson'.
 
         .. versionchanged:: 1.1
            Added option 'quantile'.
@@ -1545,21 +1247,9 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         The minimum number of samples per leaf. For small datasets with less
         than a few hundred samples, it is recommended to lower this value
         since only very shallow trees would be built.
-
-        This constraint is applied to the sample count (number of data rows),
-        not the sum of sample weights.
     l2_regularization : float, default=0
-        The L2 regularization parameter penalizing leaves with small hessians.
-        Use ``0`` for no regularization (default).
-    max_features : float, default=1.0
-        Proportion of randomly chosen features in each and every node split.
-        This is a form of regularization, smaller values make the trees weaker
-        learners and might prevent overfitting.
-        If interaction constraints from `interaction_cst` are present, only allowed
-        features are taken into account for the subsampling.
-
-        .. versionadded:: 1.4
-
+        The L2 regularization parameter. Use ``0`` for no regularization
+        (default).
     max_bins : int, default=255
         The maximum number of bins to use for non-missing values. Before
         training, each feature of the input array `X` is binned into
@@ -1568,7 +1258,7 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         ``max_bins`` bins. In addition to the ``max_bins`` bins, one more bin
         is always reserved for missing values. Must be no larger than 255.
     categorical_features : array-like of {bool, int, str} of shape (n_features) \
-            or shape (n_categorical_features,), default='from_dtype'
+            or shape (n_categorical_features,), default=None
         Indicates the categorical features.
 
         - None : no feature will be considered categorical.
@@ -1577,27 +1267,17 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
           features.
         - str array-like: names of categorical features (assuming the training
           data has feature names).
-        - `"from_dtype"`: dataframe columns with dtype "Categorical" and "Enum" are
-          considered to be categorical features. The input must be a dataframe
-          supported by narwhals, meaning :func:`narwhals.from_native` must work.
-          This is the case, for instance, for pandas and polars DataFrames.
 
         For each categorical feature, there must be at most `max_bins` unique
-        categories. Missing values for categorical features should be
-        represented by ``np.nan``; unknown categories at prediction time are
-        also treated as missing values.
+        categories, and each categorical value must be less then `max_bins - 1`.
+        Negative values for categorical features are treated as missing values.
 
-        Read more in the :ref:`User Guide <categorical_support_gbdt>` and
-        :ref:`sphx_glr_auto_examples_ensemble_plot_gradient_boosting_categorical.py`.
+        Read more in the :ref:`User Guide <categorical_support_gbdt>`.
+
+        .. versionadded:: 0.24
 
         .. versionchanged:: 1.2
            Added support for feature names.
-
-        .. versionchanged:: 1.4
-           Added `"from_dtype"` option.
-
-        .. versionchanged:: 1.6
-           The default value changed from `None` to `"from_dtype"`.
 
     monotonic_cst : array-like of int of shape (n_features) or dict, default=None
         Monotonic constraint to enforce on each feature are specified using the
@@ -1611,7 +1291,11 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         If an array, the features are mapped to constraints by position. See
         :ref:`monotonic_cst_features_names` for a usage example.
 
+        The constraints are only valid for binary classifications and hold
+        over the probability of the positive class.
         Read more in the :ref:`User Guide <monotonic_cst_gbdt>`.
+
+        .. versionadded:: 0.23
 
         .. versionchanged:: 1.2
            Accept dict of constraints with feature names as keys.
@@ -1634,8 +1318,6 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         and specifies that each branch of a tree will either only split
         on features 0 and 1 or only split on features 2, 3 and 4.
 
-        See :ref:`this example<ice-vs-pdp>` on how to use `interaction_cst`.
-
         .. versionadded:: 1.2
 
     warm_start : bool, default=False
@@ -1645,26 +1327,21 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         See :term:`the Glossary <warm_start>`.
     early_stopping : 'auto' or bool, default='auto'
         If 'auto', early stopping is enabled if the sample size is larger than
-        10000 or if `X_val` and `y_val` are passed to `fit`. If True, early stopping
-        is enabled, otherwise early stopping is disabled.
+        10000. If True, early stopping is enabled, otherwise early stopping is
+        disabled.
+
+        .. versionadded:: 0.23
 
     scoring : str or callable or None, default='loss'
-        Scoring method to use for early stopping. Only used if `early_stopping`
-        is enabled. Options:
-
-        - str: see :ref:`scoring_string_names` for options.
-        - callable: a scorer callable object (e.g., function) with signature
-          ``scorer(estimator, X, y)``. See :ref:`scoring_callable` for details.
-        - `None`: the :ref:`coefficient of determination <r2_score>`
-          (:math:`R^2`) is used.
-        - 'loss': early stopping is checked w.r.t the loss value.
-
+        Scoring parameter to use for early stopping. It can be a single
+        string (see :ref:`scoring_parameter`) or a callable (see
+        :ref:`scoring`). If None, the estimator's default scorer is used. If
+        ``scoring='loss'``, early stopping is checked w.r.t the loss value.
+        Only used if early stopping is performed.
     validation_fraction : int or float or None, default=0.1
         Proportion (or absolute size) of training data to set aside as
         validation data for early stopping. If None, early stopping is done on
-        the training data.
-        The value is ignored if either early stopping is not performed, e.g.
-        `early_stopping=False`, or if `X_val` and `y_val` are passed to fit.
+        the training data. Only used if early stopping is performed.
     n_iter_no_change : int, default=10
         Used to determine when to "early stop". The fitting process is
         stopped when none of the last ``n_iter_no_change`` scores are better
@@ -1677,8 +1354,7 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         iterations to be considered an improvement upon the reference score.
     verbose : int, default=0
         The verbosity level. If not zero, print some information about the
-        fitting process. ``1`` prints only summary info, ``2`` prints info per
-        iteration.
+        fitting process.
     random_state : int, RandomState instance or None, default=None
         Pseudo-random number generator to control the subsampling in the
         binning process, and the train/validation data split if early stopping
@@ -1713,6 +1389,7 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
     n_features_in_ : int
         Number of features seen during :term:`fit`.
 
+        .. versionadded:: 0.24
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
         has feature names that are all strings.
@@ -1741,7 +1418,7 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
     >>> X, y = load_diabetes(return_X_y=True)
     >>> est = HistGradientBoostingRegressor().fit(X, y)
     >>> est.score(X, y)
-    0.93...
+    0.92...
     """
 
     _parameter_constraints: dict = {
@@ -1772,9 +1449,8 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         max_depth=None,
         min_samples_leaf=20,
         l2_regularization=0.0,
-        max_features=1.0,
         max_bins=255,
-        categorical_features="from_dtype",
+        categorical_features=None,
         monotonic_cst=None,
         interaction_cst=None,
         warm_start=False,
@@ -1786,7 +1462,7 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         verbose=0,
         random_state=None,
     ):
-        super().__init__(
+        super(HistGradientBoostingRegressor, self).__init__(
             loss=loss,
             learning_rate=learning_rate,
             max_iter=max_iter,
@@ -1794,7 +1470,6 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
             max_depth=max_depth,
             min_samples_leaf=min_samples_leaf,
             l2_regularization=l2_regularization,
-            max_features=max_features,
             max_bins=max_bins,
             monotonic_cst=monotonic_cst,
             interaction_cst=interaction_cst,
@@ -1834,6 +1509,8 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
         This method allows monitoring (i.e. determine error on testing set)
         after each stage.
 
+        .. versionadded:: 0.24
+
         Parameters
         ----------
         X : array-like of shape (n_samples, n_features)
@@ -1863,9 +1540,6 @@ class HistGradientBoostingRegressor(RegressorMixin, BaseHistGradientBoosting):
                 )
         return y
 
-    def _encode_y_val(self, y=None):
-        return self._encode_y(y)
-
     def _get_loss(self, sample_weight):
         if self.loss == "quantile":
             return _LOSSES[self.loss](
@@ -1891,9 +1565,11 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
     missing values are mapped to whichever child has the most samples.
 
     This implementation is inspired by
-    `LightGBM <https://github.com/lightgbm-org/LightGBM>`_.
+    `LightGBM <https://github.com/Microsoft/LightGBM>`_.
 
     Read more in the :ref:`User Guide <histogram_based_gradient_boosting>`.
+
+    .. versionadded:: 0.21
 
     Parameters
     ----------
@@ -1929,21 +1605,8 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         The minimum number of samples per leaf. For small datasets with less
         than a few hundred samples, it is recommended to lower this value
         since only very shallow trees would be built.
-
-        This constraint is applied to the sample count (number of data rows),
-        not the sum of sample weights.
     l2_regularization : float, default=0
-        The L2 regularization parameter penalizing leaves with small hessians.
-        Use ``0`` for no regularization (default).
-    max_features : float, default=1.0
-        Proportion of randomly chosen features in each and every node split.
-        This is a form of regularization, smaller values make the trees weaker
-        learners and might prevent overfitting.
-        If interaction constraints from `interaction_cst` are present, only allowed
-        features are taken into account for the subsampling.
-
-        .. versionadded:: 1.4
-
+        The L2 regularization parameter. Use 0 for no regularization.
     max_bins : int, default=255
         The maximum number of bins to use for non-missing values. Before
         training, each feature of the input array `X` is binned into
@@ -1952,7 +1615,7 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         ``max_bins`` bins. In addition to the ``max_bins`` bins, one more bin
         is always reserved for missing values. Must be no larger than 255.
     categorical_features : array-like of {bool, int, str} of shape (n_features) \
-            or shape (n_categorical_features,), default='from_dtype'
+            or shape (n_categorical_features,), default=None
         Indicates the categorical features.
 
         - None : no feature will be considered categorical.
@@ -1961,26 +1624,17 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
           features.
         - str array-like: names of categorical features (assuming the training
           data has feature names).
-        - `"from_dtype"`: dataframe columns with dtype "Categorical" and "Enum" are
-          considered to be categorical features. The input must be a dataframe
-          supported by narwhals, meaning :func:`narwhals.from_native` must work.
-          This is the case, for instance, for pandas and polars DataFrames.
 
         For each categorical feature, there must be at most `max_bins` unique
-        categories. Missing values for categorical features should be
-        represented by ``np.nan``; unknown categories at prediction time are
-        also treated as missing values.
+        categories, and each categorical value must be less then `max_bins - 1`.
+        Negative values for categorical features are treated as missing values.
 
         Read more in the :ref:`User Guide <categorical_support_gbdt>`.
 
+        .. versionadded:: 0.24
+
         .. versionchanged:: 1.2
            Added support for feature names.
-
-        .. versionchanged:: 1.4
-           Added `"from_dtype"` option.
-
-        .. versionchanged:: 1.6
-           The default value changed from `None` to `"from_dtype"`.
 
     monotonic_cst : array-like of int of shape (n_features) or dict, default=None
         Monotonic constraint to enforce on each feature are specified using the
@@ -1997,6 +1651,8 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         The constraints are only valid for binary classifications and hold
         over the probability of the positive class.
         Read more in the :ref:`User Guide <monotonic_cst_gbdt>`.
+
+        .. versionadded:: 0.23
 
         .. versionchanged:: 1.2
            Accept dict of constraints with feature names as keys.
@@ -2019,8 +1675,6 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         and specifies that each branch of a tree will either only split
         on features 0 and 1 or only split on features 2, 3 and 4.
 
-        See :ref:`this example<ice-vs-pdp>` on how to use `interaction_cst`.
-
         .. versionadded:: 1.2
 
     warm_start : bool, default=False
@@ -2030,25 +1684,21 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         See :term:`the Glossary <warm_start>`.
     early_stopping : 'auto' or bool, default='auto'
         If 'auto', early stopping is enabled if the sample size is larger than
-        10000 or if `X_val` and `y_val` are passed to `fit`. If True, early stopping
-        is enabled, otherwise early stopping is disabled.
+        10000. If True, early stopping is enabled, otherwise early stopping is
+        disabled.
+
+        .. versionadded:: 0.23
 
     scoring : str or callable or None, default='loss'
-        Scoring method to use for early stopping. Only used if `early_stopping`
-        is enabled. Options:
-
-        - str: see :ref:`scoring_string_names` for options.
-        - callable: a scorer callable object (e.g., function) with signature
-          ``scorer(estimator, X, y)``. See :ref:`scoring_callable` for details.
-        - `None`: :ref:`accuracy <accuracy_score>` is used.
-        - 'loss': early stopping is checked w.r.t the loss value.
-
+        Scoring parameter to use for early stopping. It can be a single
+        string (see :ref:`scoring_parameter`) or a callable (see
+        :ref:`scoring`). If None, the estimator's default scorer
+        is used. If ``scoring='loss'``, early stopping is checked
+        w.r.t the loss value. Only used if early stopping is performed.
     validation_fraction : int or float or None, default=0.1
         Proportion (or absolute size) of training data to set aside as
         validation data for early stopping. If None, early stopping is done on
-        the training data.
-        The value is ignored if either early stopping is not performed, e.g.
-        `early_stopping=False`, or if `X_val` and `y_val` are passed to fit.
+        the training data. Only used if early stopping is performed.
     n_iter_no_change : int, default=10
         Used to determine when to "early stop". The fitting process is
         stopped when none of the last ``n_iter_no_change`` scores are better
@@ -2061,8 +1711,7 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         considered an improvement upon the reference score.
     verbose : int, default=0
         The verbosity level. If not zero, print some information about the
-        fitting process. ``1`` prints only summary info, ``2`` prints info per
-        iteration.
+        fitting process.
     random_state : int, RandomState instance or None, default=None
         Pseudo-random number generator to control the subsampling in the
         binning process, and the train/validation data split if early stopping
@@ -2110,6 +1759,7 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
     n_features_in_ : int
         Number of features seen during :term:`fit`.
 
+        .. versionadded:: 0.24
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
         has feature names that are all strings.
@@ -2156,9 +1806,8 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         max_depth=None,
         min_samples_leaf=20,
         l2_regularization=0.0,
-        max_features=1.0,
         max_bins=255,
-        categorical_features="from_dtype",
+        categorical_features=None,
         monotonic_cst=None,
         interaction_cst=None,
         warm_start=False,
@@ -2171,7 +1820,7 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         random_state=None,
         class_weight=None,
     ):
-        super().__init__(
+        super(HistGradientBoostingClassifier, self).__init__(
             loss=loss,
             learning_rate=learning_rate,
             max_iter=max_iter,
@@ -2179,7 +1828,6 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
             max_depth=max_depth,
             min_samples_leaf=min_samples_leaf,
             l2_regularization=l2_regularization,
-            max_features=max_features,
             max_bins=max_bins,
             categorical_features=categorical_features,
             monotonic_cst=monotonic_cst,
@@ -2221,13 +1869,7 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
             The predicted classes.
         """
         # TODO: This could be done in parallel
-        raw_predictions = self._raw_predict(X)
-        if raw_predictions.shape[1] == 1:
-            # np.argmax([0.5, 0.5]) is 0, not 1. Therefore "> 0" not ">= 0" to be
-            # consistent with the multiclass case.
-            encoded_classes = (raw_predictions.ravel() > 0).astype(int)
-        else:
-            encoded_classes = np.argmax(raw_predictions, axis=1)
+        encoded_classes = np.argmax(self.predict_proba(X), axis=1)
         return self.classes_[encoded_classes]
 
     def staged_predict(self, X):
@@ -2235,6 +1877,8 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
 
         This method allows monitoring (i.e. determine error on testing set)
         after each stage.
+
+        .. versionadded:: 0.24
 
         Parameters
         ----------
@@ -2246,12 +1890,8 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
         y : generator of ndarray of shape (n_samples,)
             The predicted classes of the input samples, for each iteration.
         """
-        for raw_predictions in self._staged_raw_predict(X):
-            if raw_predictions.shape[1] == 1:
-                # np.argmax([0, 0]) is 0, not 1, therefore "> 0" not ">= 0"
-                encoded_classes = (raw_predictions.ravel() > 0).astype(int)
-            else:
-                encoded_classes = np.argmax(raw_predictions, axis=1)
+        for proba in self.staged_predict_proba(X):
+            encoded_classes = np.argmax(proba, axis=1)
             yield self.classes_.take(encoded_classes, axis=0)
 
     def predict_proba(self, X):
@@ -2336,26 +1976,19 @@ class HistGradientBoostingClassifier(ClassifierMixin, BaseHistGradientBoosting):
             yield staged_decision
 
     def _encode_y(self, y):
-        """Create self._label_encoder and encode y correspondingly."""
         # encode classes into 0 ... n_classes - 1 and sets attributes classes_
         # and n_trees_per_iteration_
         check_classification_targets(y)
 
-        # We need to store the label encoder in case y_val needs to be label encoded,
-        # too.
-        self._label_encoder = LabelEncoder()
-        encoded_y = self._label_encoder.fit_transform(y)
-        self.classes_ = self._label_encoder.classes_
+        label_encoder = LabelEncoder()
+        encoded_y = label_encoder.fit_transform(y)
+        self.classes_ = label_encoder.classes_
         n_classes = self.classes_.shape[0]
         # only 1 tree for binary classification. For multiclass classification,
         # we build 1 tree per class.
         self.n_trees_per_iteration_ = 1 if n_classes <= 2 else n_classes
         encoded_y = encoded_y.astype(Y_DTYPE, copy=False)
         return encoded_y
-
-    def _encode_y_val(self, y):
-        encoded_y = self._label_encoder.transform(y)
-        return encoded_y.astype(Y_DTYPE, copy=False)
 
     def _get_loss(self, sample_weight):
         # At this point self.loss == "log_loss"

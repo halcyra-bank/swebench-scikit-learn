@@ -16,244 +16,40 @@ The module structure is the following:
   regression problems.
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Peter Prettenhofer, Scott White, Gilles Louppe, Emanuele Olivetti,
+#          Arnaud Joly, Jacob Schreiber
+# License: BSD 3 clause
 
-import warnings
-from abc import ABCMeta, abstractmethod
+from abc import ABCMeta
+from abc import abstractmethod
 from numbers import Integral, Real
-from time import time
+import warnings
+
+from ._base import BaseEnsemble
+from ..base import ClassifierMixin, RegressorMixin
+from ..base import is_classifier
+
+from ._gradient_boosting import predict_stages
+from ._gradient_boosting import predict_stage
+from ._gradient_boosting import _random_sample_mask
 
 import numpy as np
-from scipy.sparse import csc_array, csr_array, issparse
 
-from sklearn._loss.loss import (
-    _LOSSES,
-    AbsoluteError,
-    ExponentialLoss,
-    HalfBinomialLoss,
-    HalfMultinomialLoss,
-    HalfSquaredError,
-    HuberLoss,
-    PinballLoss,
-)
-from sklearn.base import ClassifierMixin, RegressorMixin, _fit_context, is_classifier
-from sklearn.dummy import DummyClassifier, DummyRegressor
-from sklearn.ensemble._base import BaseEnsemble
-from sklearn.ensemble._gradient_boosting import (
-    _random_sample_mask,
-    predict_stage,
-    predict_stages,
-)
-from sklearn.exceptions import NotFittedError
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
-from sklearn.tree import DecisionTreeRegressor
-from sklearn.tree._preprocessing import _TreeInputValidationMixin
-from sklearn.tree._tree import TREE_LEAF
-from sklearn.utils import check_array, check_random_state, column_or_1d
-from sklearn.utils._param_validation import HasMethods, Hidden, Interval, StrOptions
-from sklearn.utils.stats import _weighted_percentile
-from sklearn.utils.validation import check_is_fitted
+from scipy.sparse import csc_matrix
+from scipy.sparse import csr_matrix
+from scipy.sparse import issparse
 
-_LOSSES = _LOSSES.copy()
-_LOSSES.update(
-    {
-        "quantile": PinballLoss,
-        "huber": HuberLoss,
-    }
-)
+from time import time
+from ..model_selection import train_test_split
+from ..tree import DecisionTreeRegressor
+from ..tree._tree import DTYPE, DOUBLE
+from . import _gb_losses
 
-
-def _init_raw_predictions(X, estimator, loss, use_predict_proba):
-    """Return the initial raw predictions.
-
-    Parameters
-    ----------
-    X : ndarray of shape (n_samples, n_features)
-        The data array.
-    estimator : object
-        The estimator to use to compute the predictions.
-    loss : BaseLoss
-        An instance of a loss function class.
-    use_predict_proba : bool
-        Whether estimator.predict_proba is used instead of estimator.predict.
-
-    Returns
-    -------
-    raw_predictions : ndarray of shape (n_samples, K)
-        The initial raw predictions. K is equal to 1 for binary
-        classification and regression, and equal to the number of classes
-        for multiclass classification. ``raw_predictions`` is casted
-        into float64.
-    """
-    # TODO: Use loss.fit_intercept_only where appropriate instead of
-    # DummyRegressor which is the default given by the `init` parameter,
-    # see also _init_state.
-    if use_predict_proba:
-        # Our parameter validation, set via _fit_context and _parameter_constraints
-        # already guarantees that estimator has a predict_proba method.
-        predictions = estimator.predict_proba(X)
-        if not loss.is_multiclass:
-            predictions = predictions[:, 1]  # probability of positive class
-        eps = np.finfo(np.float64).eps
-        predictions = np.clip(predictions, eps, 1 - eps, dtype=np.float64)
-    else:
-        predictions = estimator.predict(X).astype(np.float64)
-
-    if predictions.ndim == 1:
-        return loss.link.link(predictions).reshape(-1, 1)
-    else:
-        return loss.link.link(predictions)
-
-
-def _update_terminal_regions(
-    loss,
-    tree,
-    X,
-    y,
-    neg_gradient,
-    raw_prediction,
-    sample_weight,
-    sample_mask,
-    learning_rate=0.1,
-    k=0,
-):
-    """Update the leaf values to be predicted by the tree and raw_prediction.
-
-    The current raw predictions of the model (of this stage) are updated.
-
-    Additionally, the terminal regions (=leaves) of the given tree are updated as well.
-    This corresponds to the line search step in "Greedy Function Approximation" by
-    Friedman, Algorithm 1 step 5.
-
-    Update equals:
-        argmin_{x} loss(y_true, raw_prediction_old + x * tree.value)
-
-    For non-trivial cases like the Binomial loss, the update has no closed formula and
-    is an approximation, again, see the Friedman paper.
-
-    Also note that the update formula for the SquaredError is the identity. Therefore,
-    in this case, the leaf values don't need an update and only the raw_predictions are
-    updated (with the learning rate included).
-
-    Parameters
-    ----------
-    loss : BaseLoss
-    tree : tree.Tree
-        The tree object.
-    X : ndarray of shape (n_samples, n_features)
-        The data array.
-    y : ndarray of shape (n_samples,)
-        The target labels.
-    neg_gradient : ndarray of shape (n_samples,)
-        The negative gradient.
-    raw_prediction : ndarray of shape (n_samples, n_trees_per_iteration)
-        The raw predictions (i.e. values from the tree leaves) of the
-        tree ensemble at iteration ``i - 1``.
-    sample_weight : ndarray of shape (n_samples,)
-        The weight of each sample.
-    sample_mask : ndarray of shape (n_samples,)
-        The sample mask to be used.
-    learning_rate : float, default=0.1
-        Learning rate shrinks the contribution of each tree by
-         ``learning_rate``.
-    k : int, default=0
-        The index of the estimator being updated.
-    """
-    # compute leaf for each sample in ``X``.
-    terminal_regions = tree.apply(X)
-
-    if isinstance(loss, HalfSquaredError):
-        # the leaf values don't need an update for the squared error.
-        pass
-    elif isinstance(loss, (HalfBinomialLoss, HalfMultinomialLoss, ExponentialLoss)):
-        if sample_mask.all():
-            idx = terminal_regions
-        else:
-            neg_gradient = neg_gradient[sample_mask]
-            sample_weight = (
-                None if sample_weight is None else sample_weight[sample_mask]
-            )
-            y = y[sample_mask]
-            idx = terminal_regions[sample_mask]
-
-        n_nodes = tree.node_count
-
-        # Make a single Newton-Raphson step, see "Additive Logistic Regression:
-        # A Statistical View of Boosting" FHT00 and note that we use a slightly
-        # different version (factor 2) of "F" with proba=expit(raw_prediction).
-        # Our node estimate is given by:
-        #    sum(w * neg_gradient) / sum(w * hessian)
-        weighted_neg_grad = (
-            neg_gradient if sample_weight is None else neg_gradient * sample_weight
-        )
-        numerator = np.bincount(idx, weights=weighted_neg_grad, minlength=n_nodes)
-
-        if isinstance(loss, HalfMultinomialLoss):
-            K = loss.n_classes
-            # numerator = negative gradient * (k - 1) / k
-            # Note: The factor (k - 1)/k appears in the original papers "Greedy
-            # Function Approximation" by Friedman and "Additive Logistic
-            # Regression" by Friedman, Hastie, Tibshirani. This factor is, however,
-            # wrong or at least arbitrary as it directly multiplies the
-            # learning_rate. We keep it for backward compatibility.
-            numerator *= (K - 1) / K
-
-        if isinstance(loss, ExponentialLoss):
-            # denominator = hessian = y * exp(-raw) + (1-y) * exp(raw)
-            # if y=0: hessian = exp(raw) = -neg_g
-            #    y=1: hessian = exp(-raw) = neg_g
-            hessian = weighted_neg_grad.copy()
-            hessian[y == 0] *= -1
-        else:
-            # (loss is HalfBinomialLoss or HalfMultinomialLoss)
-            # denominator = hessian = w * prob * (1 - prob)
-            # with prob = y - neg_gradient
-            prob = y - neg_gradient
-            hessian = prob * (1 - prob)
-            if sample_weight is not None:
-                hessian *= sample_weight
-
-        denominator = np.bincount(idx, weights=hessian, minlength=n_nodes)
-
-        # For the log-loss, if proba=0 or proba=1 exactly, then
-        # denominator = hessian = 0, and we should set the node value in the
-        # line search to zero as there is no improvement of the loss possible.
-        # For numerical safety, we do this already for extremely tiny values.
-        nz = np.abs(denominator) > 1e-150
-        tree.value[:, 0, 0] = 0
-        tree.value[nz, 0, 0] = numerator[nz] / denominator[nz]
-    else:
-        # regression losses other than the squared error.
-        # As of now: absolute error, pinball loss, huber loss.
-
-        # mask all which are not in sample mask.
-        masked_terminal_regions = terminal_regions.copy()
-        masked_terminal_regions[~sample_mask] = -1
-        # update each leaf (= perform line search)
-        for leaf in np.nonzero(tree.children_left == TREE_LEAF)[0]:
-            (indices,) = np.nonzero(masked_terminal_regions == leaf)
-            sw = None if sample_weight is None else sample_weight[indices]
-            update = loss.fit_intercept_only(
-                y_true=y[indices] - raw_prediction[indices, k],
-                sample_weight=sw,
-            )
-
-            tree.value[leaf, 0, 0] = update
-
-    # update predictions (both in-bag and out-of-bag)
-    raw_prediction[:, k] += learning_rate * tree.value[:, 0, 0].take(
-        terminal_regions, axis=0
-    )
-
-
-def set_huber_delta(loss, y_true, raw_prediction, sample_weight=None):
-    """Calculate and set self.closs.delta based on self.quantile."""
-    abserr = np.abs(y_true - raw_prediction.squeeze())
-    # sample_weight is always an ndarray, never None.
-    delta = _weighted_percentile(abserr, sample_weight, 100 * loss.quantile)
-    loss.closs.delta = float(delta)
+from ..utils import check_array, check_random_state, column_or_1d
+from ..utils._param_validation import HasMethods, Interval, StrOptions
+from ..utils.validation import check_is_fitted, _check_sample_weight
+from ..utils.multiclass import check_classification_targets
+from ..exceptions import NotFittedError
 
 
 class VerboseReporter:
@@ -335,17 +131,14 @@ class VerboseReporter:
                 self.verbose_mod *= 10
 
 
-class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=ABCMeta):
+class BaseGradientBoosting(BaseEnsemble, metaclass=ABCMeta):
     """Abstract base class for Gradient Boosting."""
 
     _parameter_constraints: dict = {
         **DecisionTreeRegressor._parameter_constraints,
         "learning_rate": [Interval(Real, 0.0, None, closed="left")],
         "n_estimators": [Interval(Integral, 1, None, closed="left")],
-        "criterion": [
-            StrOptions({"squared_error"}),
-            Hidden(StrOptions({"deprecated", "friedman_mse"})),
-        ],
+        "criterion": [StrOptions({"friedman_mse", "squared_error"})],
         "subsample": [Interval(Real, 0.0, 1.0, closed="right")],
         "verbose": ["verbose"],
         "warm_start": ["boolean"],
@@ -354,8 +147,6 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         "tol": [Interval(Real, 0.0, None, closed="left")],
     }
     _parameter_constraints.pop("splitter")
-    _parameter_constraints.pop("monotonic_cst")
-    _parameter_constraints.pop("categorical_features")
 
     @abstractmethod
     def __init__(
@@ -364,6 +155,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         loss,
         learning_rate,
         n_estimators,
+        criterion,
         min_samples_split,
         min_samples_leaf,
         min_weight_fraction_leaf,
@@ -381,7 +173,6 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         validation_fraction=0.1,
         n_iter_no_change=None,
         tol=1e-4,
-        criterion="deprecated",
     ):
         self.n_estimators = n_estimators
         self.learning_rate = learning_rate
@@ -406,12 +197,8 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         self.tol = tol
 
     @abstractmethod
-    def _encode_y(self, y=None, sample_weight=None):
-        """Called by fit to validate and encode y."""
-
-    @abstractmethod
-    def _get_loss(self, sample_weight):
-        """Get loss object from sklearn._loss.loss."""
+    def _validate_y(self, y, sample_weight=None):
+        """Called by fit to validate y."""
 
     def _fit_stage(
         self,
@@ -422,43 +209,32 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         sample_weight,
         sample_mask,
         random_state,
-        fit_kwargs,
         X_csc=None,
         X_csr=None,
     ):
-        """Fit another stage of ``n_trees_per_iteration_`` trees."""
+        """Fit another stage of ``_n_classes`` trees to the boosting model."""
+
+        assert sample_mask.dtype == bool
+        loss = self._loss
         original_y = y
 
-        if isinstance(self._loss, HuberLoss):
-            set_huber_delta(
-                loss=self._loss,
-                y_true=y,
-                raw_prediction=raw_predictions,
-                sample_weight=sample_weight,
-            )
-        # TODO: Without oob, i.e. with self.subsample = 1.0, we could call
-        # self._loss.loss_gradient and use it to set train_score_.
-        # But note that train_score_[i] is the score AFTER fitting the i-th tree.
-        # Note: We need the negative gradient!
-        neg_gradient = -self._loss.gradient(
-            y_true=y,
-            raw_prediction=raw_predictions,
-            sample_weight=None,  # We pass sample_weights to the tree directly.
-        )
-        # 2-d views of shape (n_samples, n_trees_per_iteration_) or (n_samples, 1)
-        # on neg_gradient to simplify the loop over n_trees_per_iteration_.
-        if neg_gradient.ndim == 1:
-            neg_g_view = neg_gradient.reshape((-1, 1))
-        else:
-            neg_g_view = neg_gradient
+        # Need to pass a copy of raw_predictions to negative_gradient()
+        # because raw_predictions is partially updated at the end of the loop
+        # in update_terminal_regions(), and gradients need to be evaluated at
+        # iteration i - 1.
+        raw_predictions_copy = raw_predictions.copy()
 
-        for k in range(self.n_trees_per_iteration_):
-            if self._loss.is_multiclass:
+        for k in range(loss.K):
+            if loss.is_multi_class:
                 y = np.array(original_y == k, dtype=np.float64)
 
-            # induce regression tree on the negative gradient
+            residual = loss.negative_gradient(
+                y, raw_predictions_copy, k=k, sample_weight=sample_weight
+            )
+
+            # induce regression tree on residuals
             tree = DecisionTreeRegressor(
-                criterion="squared_error",
+                criterion=self.criterion,
                 splitter="best",
                 max_depth=self.max_depth,
                 min_samples_split=self.min_samples_split,
@@ -475,17 +251,15 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
                 # no inplace multiplication!
                 sample_weight = sample_weight * sample_mask.astype(np.float64)
 
-            X = X_csc if X_csc is not None else X
-            tree._fit_validated(X, neg_g_view[:, k], sample_weight, **fit_kwargs)
+            X = X_csr if X_csr is not None else X
+            tree.fit(X, residual, sample_weight=sample_weight, check_input=False)
 
             # update tree leaves
-            X_for_tree_update = X_csr if X_csr is not None else X
-            _update_terminal_regions(
-                self._loss,
+            loss.update_terminal_regions(
                 tree.tree_,
-                X_for_tree_update,
+                X,
                 y,
-                neg_g_view[:, k],
+                residual,
                 raw_predictions,
                 sample_weight,
                 sample_mask,
@@ -498,8 +272,23 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
 
         return raw_predictions
 
-    def _set_max_features(self):
-        """Set self.max_features_."""
+    def _check_params(self):
+        if self.loss == "log_loss":
+            loss_class = (
+                _gb_losses.MultinomialDeviance
+                if len(self.classes_) > 2
+                else _gb_losses.BinomialDeviance
+            )
+        else:
+            loss_class = _gb_losses.LOSS_FUNCTIONS[self.loss]
+
+        if is_classifier(self):
+            self._loss = loss_class(self.n_classes_)
+        elif self.loss in ("huber", "quantile"):
+            self._loss = loss_class(self.alpha)
+        else:
+            self._loss = loss_class()
+
         if isinstance(self.max_features, str):
             if self.max_features == "auto":
                 if is_classifier(self):
@@ -524,18 +313,9 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
 
         self.init_ = self.init
         if self.init_ is None:
-            if is_classifier(self):
-                self.init_ = DummyClassifier(strategy="prior")
-            elif isinstance(self._loss, (AbsoluteError, HuberLoss)):
-                self.init_ = DummyRegressor(strategy="quantile", quantile=0.5)
-            elif isinstance(self._loss, PinballLoss):
-                self.init_ = DummyRegressor(strategy="quantile", quantile=self.alpha)
-            else:
-                self.init_ = DummyRegressor(strategy="mean")
+            self.init_ = self._loss.init_estimator()
 
-        self.estimators_ = np.empty(
-            (self.n_estimators, self.n_trees_per_iteration_), dtype=object
-        )
+        self.estimators_ = np.empty((self.n_estimators, self._loss.K), dtype=object)
         self.train_score_ = np.zeros((self.n_estimators,), dtype=np.float64)
         # do oob?
         if self.subsample < 1.0:
@@ -571,7 +351,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             )
 
         self.estimators_ = np.resize(
-            self.estimators_, (total_n_estimators, self.n_trees_per_iteration_)
+            self.estimators_, (total_n_estimators, self._loss.K)
         )
         self.train_score_ = np.resize(self.train_score_, total_n_estimators)
         if self.subsample < 1 or hasattr(self, "oob_improvement_"):
@@ -589,13 +369,13 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
                 self.oob_scores_ = np.zeros((total_n_estimators,), dtype=np.float64)
                 self.oob_score_ = np.nan
 
-    def _is_fitted(self):
+    def _is_initialized(self):
         return len(getattr(self, "estimators_", [])) > 0
 
-    @_fit_context(
-        # GradientBoosting*.init is not validated yet
-        prefer_skip_nested_validation=False
-    )
+    def _check_initialized(self):
+        """Check that the estimator is initialized, raising an error if not."""
+        check_is_fitted(self)
+
     def fit(self, X, y, sample_weight=None, monitor=None):
         """Fit the gradient boosting model.
 
@@ -604,8 +384,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to both a sparse ``csc_array`` (to fit the trees) and a
-            sparse ``csr_array`` (to compute the predictions).
+            to a sparse ``csr_matrix``.
 
         y : array-like of shape (n_samples,)
             Target values (strings or integers in classification, real numbers
@@ -626,52 +405,42 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             locals())``. If the callable returns ``True`` the fitting procedure
             is stopped. The monitor can be used for various things such as
             computing held-out estimates, early stopping, model introspect, and
-            snapshotting.
+            snapshoting.
 
         Returns
         -------
         self : object
             Fitted estimator.
         """
+        self._validate_params()
+
         if not self.warm_start:
             self._clear_state()
 
-        if self.criterion != "deprecated":
-            warnings.warn(
-                "The parameter `criterion` is deprecated and will be "
-                "removed in 1.11. It has no effect. Leave it to its default value to "
-                "avoid this warning.",
-                FutureWarning,
-            )
+        # Check input
+        # Since check_array converts both X and y to the same dtype, but the
+        # trees use different types for X and y, checking them separately.
 
-        # Validate X once for all trees.
-        sample_weight_is_none = sample_weight is None
-        X, y, sample_weight, fit_kwargs = self._validate_and_preprocess_input(
-            X, y, sample_weight, reset=True, check_input=True
+        X, y = self._validate_data(
+            X, y, accept_sparse=["csr", "csc", "coo"], dtype=DTYPE, multi_output=True
         )
 
-        if sample_weight_is_none:
-            y = self._encode_y(y=y, sample_weight=None)
-            sample_weight = np.ones(X.shape[0], dtype=np.float64)
+        sample_weight_is_none = sample_weight is None
+
+        sample_weight = _check_sample_weight(sample_weight, X)
+
+        y = column_or_1d(y, warn=True)
+
+        if is_classifier(self):
+            y = self._validate_y(y, sample_weight)
         else:
-            y = self._encode_y(y=y, sample_weight=sample_weight)
-        y = column_or_1d(y, warn=True)  # TODO: Is this still required?
+            y = self._validate_y(y)
 
-        self._set_max_features()
-
-        # self.loss is guaranteed to be a string
-        self._loss = self._get_loss(sample_weight=sample_weight)
+        self._check_params()
 
         if self.n_iter_no_change is not None:
             stratify = y if is_classifier(self) else None
-            (
-                X_train,
-                X_val,
-                y_train,
-                y_val,
-                sample_weight_train,
-                sample_weight_val,
-            ) = train_test_split(
+            X, X_val, y, y_val, sample_weight, sample_weight_val = train_test_split(
                 X,
                 y,
                 sample_weight,
@@ -680,7 +449,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
                 stratify=stratify,
             )
             if is_classifier(self):
-                if self.n_classes_ != np.unique(y_train).shape[0]:
+                if self._n_classes != np.unique(y).shape[0]:
                     # We choose to error here. The problem is that the init
                     # estimator would be trained on y, which has some missing
                     # classes now, so its predictions would not have the
@@ -691,35 +460,28 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
                         "seed."
                     )
         else:
-            X_train, y_train, sample_weight_train = X, y, sample_weight
             X_val = y_val = sample_weight_val = None
 
-        n_samples = X_train.shape[0]
-
-        # First time calling fit.
-        if not self._is_fitted():
+        if not self._is_initialized():
             # init state
             self._init_state()
 
             # fit initial model and initialize raw predictions
             if self.init_ == "zero":
                 raw_predictions = np.zeros(
-                    shape=(n_samples, self.n_trees_per_iteration_),
-                    dtype=np.float64,
+                    shape=(X.shape[0], self._loss.K), dtype=np.float64
                 )
             else:
                 # XXX clean this once we have a support_sample_weight tag
                 if sample_weight_is_none:
-                    self.init_.fit(X_train, y_train)
+                    self.init_.fit(X, y)
                 else:
                     msg = (
                         "The initial estimator {} does not support sample "
                         "weights.".format(self.init_.__class__.__name__)
                     )
                     try:
-                        self.init_.fit(
-                            X_train, y_train, sample_weight=sample_weight_train
-                        )
+                        self.init_.fit(X, y, sample_weight=sample_weight)
                     except TypeError as e:
                         if "unexpected keyword argument 'sample_weight'" in str(e):
                             # regular estimator without SW support
@@ -730,22 +492,20 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
                         if (
                             "pass parameters to specific steps of "
                             "your pipeline using the "
-                            "stepname__parameter" in str(e)
+                            "stepname__parameter"
+                            in str(e)
                         ):  # pipeline
                             raise ValueError(msg) from e
                         else:  # regular estimator whose input checking failed
                             raise
 
-                raw_predictions = _init_raw_predictions(
-                    X_train, self.init_, self._loss, is_classifier(self)
-                )
+                raw_predictions = self._loss.get_init_raw_predictions(X, self.init_)
 
             begin_at_stage = 0
 
             # The rng state must be preserved if warm_start is True
             self._rng = check_random_state(self.random_state)
 
-        # warm start: this is not the first time fit was called
         else:
             # add more estimators to fitted model
             # invariant: warm_start = True
@@ -758,29 +518,27 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             begin_at_stage = self.estimators_.shape[0]
             # The requirements of _raw_predict
             # are more constrained than fit. It accepts only CSR
-            # matrices. Finite values have already been checked in
-            # _validate_and_preprocess_input.
-            X_train = check_array(
-                X_train,
-                dtype=np.float32,
+            # matrices. Finite values have already been checked in _validate_data.
+            X = check_array(
+                X,
+                dtype=DTYPE,
                 order="C",
                 accept_sparse="csr",
-                ensure_all_finite=False,
+                force_all_finite=False,
             )
-            raw_predictions = self._raw_predict(X_train)
+            raw_predictions = self._raw_predict(X)
             self._resize_state()
 
         # fit the boosting stages
         n_stages = self._fit_stages(
-            X_train,
-            y_train,
+            X,
+            y,
             raw_predictions,
-            sample_weight_train,
+            sample_weight,
             self._rng,
             X_val,
             y_val,
             sample_weight_val,
-            fit_kwargs,
             begin_at_stage,
             monitor,
         )
@@ -807,7 +565,6 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         X_val,
         y_val,
         sample_weight_val,
-        fit_kwargs,
         begin_at_stage=0,
         monitor=None,
     ):
@@ -822,13 +579,14 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         do_oob = self.subsample < 1.0
         sample_mask = np.ones((n_samples,), dtype=bool)
         n_inbag = max(1, int(self.subsample * n_samples))
+        loss_ = self._loss
 
         if self.verbose:
             verbose_reporter = VerboseReporter(verbose=self.verbose)
             verbose_reporter.init(self, begin_at_stage)
 
-        X_csc = csc_array(X) if issparse(X) else None
-        X_csr = csr_array(X) if issparse(X) else None
+        X_csc = csc_matrix(X) if issparse(X) else None
+        X_csr = csr_matrix(X) if issparse(X) else None
 
         if self.n_iter_no_change is not None:
             loss_history = np.full(self.n_iter_no_change, np.inf)
@@ -836,36 +594,17 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             # the addition of each successive stage
             y_val_pred_iter = self._staged_raw_predict(X_val, check_input=False)
 
-        # Older versions of GBT had its own loss functions. With the new common
-        # private loss function submodule _loss, we often are a factor of 2
-        # away from the old version. Here we keep backward compatibility for
-        # oob_scores_ and oob_improvement_, even if the old way is quite
-        # inconsistent (sometimes the gradient is half the gradient, sometimes
-        # not).
-        if isinstance(
-            self._loss,
-            (
-                HalfSquaredError,
-                HalfBinomialLoss,
-            ),
-        ):
-            factor = 2
-        else:
-            factor = 1
-
         # perform boosting iterations
         i = begin_at_stage
         for i in range(begin_at_stage, self.n_estimators):
             # subsampling
             if do_oob:
                 sample_mask = _random_sample_mask(n_samples, n_inbag, random_state)
-                y_oob_masked = y[~sample_mask]
-                sample_weight_oob_masked = sample_weight[~sample_mask]
                 if i == 0:  # store the initial loss to compute the OOB score
-                    initial_loss = factor * self._loss(
-                        y_true=y_oob_masked,
-                        raw_prediction=raw_predictions[~sample_mask],
-                        sample_weight=sample_weight_oob_masked,
+                    initial_loss = loss_(
+                        y[~sample_mask],
+                        raw_predictions[~sample_mask],
+                        sample_weight[~sample_mask],
                     )
 
             # fit next stage of trees
@@ -877,33 +616,28 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
                 sample_weight,
                 sample_mask,
                 random_state,
-                fit_kwargs,
-                X_csc=X_csc,
-                X_csr=X_csr,
+                X_csc,
+                X_csr,
             )
 
             # track loss
             if do_oob:
-                self.train_score_[i] = factor * self._loss(
-                    y_true=y[sample_mask],
-                    raw_prediction=raw_predictions[sample_mask],
-                    sample_weight=sample_weight[sample_mask],
+                self.train_score_[i] = loss_(
+                    y[sample_mask],
+                    raw_predictions[sample_mask],
+                    sample_weight[sample_mask],
                 )
-                self.oob_scores_[i] = factor * self._loss(
-                    y_true=y_oob_masked,
-                    raw_prediction=raw_predictions[~sample_mask],
-                    sample_weight=sample_weight_oob_masked,
+                self.oob_scores_[i] = loss_(
+                    y[~sample_mask],
+                    raw_predictions[~sample_mask],
+                    sample_weight[~sample_mask],
                 )
                 previous_loss = initial_loss if i == 0 else self.oob_scores_[i - 1]
                 self.oob_improvement_[i] = previous_loss - self.oob_scores_[i]
                 self.oob_score_ = self.oob_scores_[-1]
             else:
                 # no need to fancy index w/ no subsampling
-                self.train_score_[i] = factor * self._loss(
-                    y_true=y,
-                    raw_prediction=raw_predictions,
-                    sample_weight=sample_weight,
-                )
+                self.train_score_[i] = loss_(y, raw_predictions, sample_weight)
 
             if self.verbose > 0:
                 verbose_reporter.update(i, self)
@@ -918,9 +652,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             if self.n_iter_no_change is not None:
                 # By calling next(y_val_pred_iter), we get the predictions
                 # for X_val after the addition of the current stage
-                validation_loss = factor * self._loss(
-                    y_val, next(y_val_pred_iter), sample_weight_val
-                )
+                validation_loss = loss_(y_val, next(y_val_pred_iter), sample_weight_val)
 
                 # Require validation_score to be better (less) than at least
                 # one of the last n_iter_no_change evaluations
@@ -935,22 +667,17 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         # we don't need _make_estimator
         raise NotImplementedError()
 
-    def _validate_X_predict(self, X):
-        """Validate X for prediction."""
-        check_is_fitted(self)
-        X = self._validate_and_preprocess_input(X, reset=False, check_input=True)
-        # predict_stages requires a C-contiguous array or a CSR matrix.
-        return X if issparse(X) else np.ascontiguousarray(X)
-
     def _raw_predict_init(self, X):
-        """Compute raw predictions of the init estimator on validated X."""
+        """Check input and compute raw predictions of the init estimator."""
+        self._check_initialized()
+        X = self.estimators_[0, 0]._validate_X_predict(X, check_input=True)
         if self.init_ == "zero":
             raw_predictions = np.zeros(
-                shape=(X.shape[0], self.n_trees_per_iteration_), dtype=np.float64
+                shape=(X.shape[0], self._loss.K), dtype=np.float64
             )
         else:
-            raw_predictions = _init_raw_predictions(
-                X, self.init_, self._loss, is_classifier(self)
+            raw_predictions = self._loss.get_init_raw_predictions(X, self.init_).astype(
+                np.float64
             )
         return raw_predictions
 
@@ -971,7 +698,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         check_input : bool, default=True
             If False, the input arrays X will not be checked.
@@ -985,7 +712,9 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             ``k == 1``, otherwise ``k==n_classes``.
         """
         if check_input:
-            X = self._validate_X_predict(X)
+            X = self._validate_data(
+                X, dtype=DTYPE, order="C", accept_sparse="csr", reset=False
+            )
         raw_predictions = self._raw_predict_init(X)
         for i in range(self.estimators_.shape[0]):
             predict_stage(self.estimators_, i, X, self.learning_rate, raw_predictions)
@@ -997,7 +726,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
 
         The higher, the more important the feature.
         The importance of a feature is computed as the (normalized)
-        total reduction of the MSE brought by that feature.  It is also
+        total reduction of the criterion brought by that feature.  It is also
         known as the Gini importance.
 
         Warning: impurity-based feature importances can be misleading for
@@ -1011,7 +740,7 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             trees consisting of only the root node, in which case it will be an
             array of zeros.
         """
-        check_is_fitted(self)
+        self._check_initialized()
 
         relevant_trees = [
             tree
@@ -1037,33 +766,32 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
 
         Parameters
         ----------
-        grid : ndarray of shape (n_samples, n_target_features), dtype=np.float32
+        grid : ndarray of shape (n_samples, n_target_features)
             The grid points on which the partial dependence should be
             evaluated.
-        target_features : ndarray of shape (n_target_features,), dtype=np.intp
+        target_features : ndarray of shape (n_target_features,)
             The set of target features for which the partial dependence
             should be evaluated.
 
         Returns
         -------
         averaged_predictions : ndarray of shape \
-                (n_trees_per_iteration_, n_samples)
+                (n_trees_per_iteration, n_samples)
             The value of the partial dependence function on each grid point.
         """
         if self.init is not None:
             warnings.warn(
                 "Using recursion method with a non-constant init predictor "
                 "will lead to incorrect partial dependence values. "
-                "Got init=%s." % self.init,
+                "Got init=%s."
+                % self.init,
                 UserWarning,
             )
-        grid = np.asarray(grid, dtype=np.float32, order="C")
+        grid = np.asarray(grid, dtype=DTYPE, order="C")
         n_estimators, n_trees_per_stage = self.estimators_.shape
         averaged_predictions = np.zeros(
             (n_trees_per_stage, grid.shape[0]), dtype=np.float64, order="C"
         )
-        target_features = np.asarray(target_features, dtype=np.intp, order="C")
-
         for stage in range(n_estimators):
             for k in range(n_trees_per_stage):
                 tree = self.estimators_[stage, k].tree_
@@ -1077,12 +805,14 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
     def apply(self, X):
         """Apply trees in the ensemble to X, return leaf indices.
 
+        .. versionadded:: 0.17
+
         Parameters
         ----------
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, its dtype will be converted to
             ``dtype=np.float32``. If a sparse matrix is provided, it will
-            be converted to a sparse ``csr_array``.
+            be converted to a sparse ``csr_matrix``.
 
         Returns
         -------
@@ -1092,7 +822,8 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
             In the case of binary classification n_classes is 1.
         """
 
-        X = self._validate_X_predict(X)
+        self._check_initialized()
+        X = self.estimators_[0, 0]._validate_X_predict(X, check_input=True)
 
         # n_classes will be equal to 1 in the binary classification or the
         # regression case.
@@ -1106,11 +837,6 @@ class BaseGradientBoosting(_TreeInputValidationMixin, BaseEnsemble, metaclass=AB
 
         return leaves
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.sparse = True
-        return tags
-
 
 class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
     """Gradient Boosting for classification.
@@ -1122,9 +848,8 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
     classification is a special case where only a single regression tree is
     induced.
 
-    :class:`~sklearn.ensemble.HistGradientBoostingClassifier` is a much faster variant
-    of this algorithm for intermediate and large datasets (`n_samples >= 10_000`) and
-    supports monotonic constraints.
+    :class:`sklearn.ensemble.HistGradientBoostingClassifier` is a much faster
+    variant of this algorithm for intermediate datasets (`n_samples >= 10_000`).
 
     Read more in the :ref:`User Guide <gradient_boosting>`.
 
@@ -1141,10 +866,6 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         There is a trade-off between learning_rate and n_estimators.
         Values must be in the range `[0.0, inf)`.
 
-        For an example of the effects of this parameter and its interaction with
-        ``subsample``, see
-        :ref:`sphx_glr_auto_examples_ensemble_plot_gradient_boosting_regularization.py`.
-
     n_estimators : int, default=100
         The number of boosting stages to perform. Gradient boosting
         is fairly robust to over-fitting so a large number usually
@@ -1160,10 +881,13 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         Values must be in the range `(0.0, 1.0]`.
 
     criterion : {'friedman_mse', 'squared_error'}, default='friedman_mse'
-        This parameter has no effect.
+        The function to measure the quality of a split. Supported criteria are
+        'friedman_mse' for the mean squared error with improvement score by
+        Friedman, 'squared_error' for mean squared error. The default value of
+        'friedman_mse' is generally the best as it can provide a better
+        approximation in some cases.
 
-        .. deprecated:: 1.9
-           `criterion` is deprecated and will be removed in 1.11.
+        .. versionadded:: 0.18
 
     min_samples_split : int or float, default=2
         The minimum number of samples required to split an internal node:
@@ -1171,6 +895,9 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         - If int, values must be in the range `[2, inf)`.
         - If float, values must be in the range `(0.0, 1.0]` and `min_samples_split`
           will be `ceil(min_samples_split * n_samples)`.
+
+        .. versionchanged:: 0.18
+           Added float values for fractions.
 
     min_samples_leaf : int or float, default=1
         The minimum number of samples required to be at a leaf node.
@@ -1182,6 +909,9 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         - If int, values must be in the range `[1, inf)`.
         - If float, values must be in the range `(0.0, 1.0)` and `min_samples_leaf`
           will be `ceil(min_samples_leaf * n_samples)`.
+
+        .. versionchanged:: 0.18
+           Added float values for fractions.
 
     min_weight_fraction_leaf : float, default=0.0
         The minimum weighted fraction of the sum total of weights (of all
@@ -1214,6 +944,8 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
 
         ``N``, ``N_t``, ``N_t_R`` and ``N_t_L`` all refer to the weighted sum,
         if ``sample_weight`` is passed.
+
+        .. versionadded:: 0.19
 
     init : estimator or 'zero', default=None
         An estimator object that is used to compute the initial predictions.
@@ -1270,6 +1002,8 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         early stopping. Values must be in the range `(0.0, 1.0)`.
         Only used if ``n_iter_no_change`` is set to an integer.
 
+        .. versionadded:: 0.20
+
     n_iter_no_change : int, default=None
         ``n_iter_no_change`` is used to decide if early stopping will be used
         to terminate training when validation score is not improving. By
@@ -1279,8 +1013,8 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         improving in all of the previous ``n_iter_no_change`` numbers of
         iterations. The split is stratified.
         Values must be in the range `[1, inf)`.
-        See
-        :ref:`sphx_glr_auto_examples_ensemble_plot_gradient_boosting_early_stopping.py`.
+
+        .. versionadded:: 0.20
 
     tol : float, default=1e-4
         Tolerance for the early stopping. When the loss is not improving
@@ -1288,14 +1022,16 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         number), the training stops.
         Values must be in the range `[0.0, inf)`.
 
+        .. versionadded:: 0.20
+
     ccp_alpha : non-negative float, default=0.0
         Complexity parameter used for Minimal Cost-Complexity Pruning. The
         subtree with the largest cost complexity that is smaller than
         ``ccp_alpha`` will be chosen. By default, no pruning is performed.
         Values must be in the range `[0.0, inf)`.
-        See :ref:`minimal_cost_complexity_pruning` for details. See
-        :ref:`sphx_glr_auto_examples_tree_plot_cost_complexity_pruning.py`
-        for an example of such pruning.
+        See :ref:`minimal_cost_complexity_pruning` for details.
+
+        .. versionadded:: 0.22
 
     Attributes
     ----------
@@ -1304,17 +1040,13 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         ``n_iter_no_change`` is specified). Otherwise it is set to
         ``n_estimators``.
 
-    n_trees_per_iteration_ : int
-        The number of trees that are built at each iteration. For binary classifiers,
-        this is always 1.
-
-        .. versionadded:: 1.4.0
+        .. versionadded:: 0.20
 
     feature_importances_ : ndarray of shape (n_features,)
         The impurity-based feature importances.
         The higher, the more important the feature.
         The importance of a feature is computed as the (normalized)
-        total reduction of the MSE brought by that feature.  It is also
+        total reduction of the criterion brought by that feature.  It is also
         known as the Gini importance.
 
         Warning: impurity-based feature importances can be misleading for
@@ -1346,19 +1078,21 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         If ``subsample == 1`` this is the loss on the training data.
 
     init_ : estimator
-        The estimator that provides the initial predictions. Set via the ``init``
-        argument.
+        The estimator that provides the initial predictions.
+        Set via the ``init`` argument or ``loss.init_estimator``.
 
     estimators_ : ndarray of DecisionTreeRegressor of \
-            shape (n_estimators, ``n_trees_per_iteration_``)
-        The collection of fitted sub-estimators. ``n_trees_per_iteration_`` is 1 for
-        binary classification, otherwise ``n_classes``.
+            shape (n_estimators, ``loss_.K``)
+        The collection of fitted sub-estimators. ``loss_.K`` is 1 for binary
+        classification, otherwise n_classes.
 
     classes_ : ndarray of shape (n_classes,)
         The classes labels.
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -1390,7 +1124,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
     -----
     The features are always randomly permuted at each split. Therefore,
     the best found split may vary, even with the same training data and
-    ``max_features=n_features``, if the improvement of the MSE is
+    ``max_features=n_features``, if the improvement of the criterion is
     identical for several splits enumerated during the search of the best
     split. To obtain a deterministic behaviour during fitting,
     ``random_state`` has to be fixed.
@@ -1420,7 +1154,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
     >>> clf = GradientBoostingClassifier(n_estimators=100, learning_rate=1.0,
     ...     max_depth=1, random_state=0).fit(X_train, y_train)
     >>> clf.score(X_test, y_test)
-    0.913
+    0.913...
     """
 
     _parameter_constraints: dict = {
@@ -1436,7 +1170,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         learning_rate=0.1,
         n_estimators=100,
         subsample=1.0,
-        criterion="deprecated",
+        criterion="friedman_mse",
         min_samples_split=2,
         min_samples_leaf=1,
         min_weight_fraction_leaf=0.0,
@@ -1476,51 +1210,20 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
             ccp_alpha=ccp_alpha,
         )
 
-    def _encode_y(self, y, sample_weight):
-        # encode classes into 0 ... n_classes - 1 and sets attributes classes_
-        # and n_trees_per_iteration_
-        label_encoder = LabelEncoder()
-        encoded_y_int = label_encoder.fit_transform(y)
-        self.classes_ = label_encoder.classes_
-        n_classes = self.classes_.shape[0]
-        # only 1 tree for binary classification. For multiclass classification,
-        # we build 1 tree per class.
-        self.n_trees_per_iteration_ = 1 if n_classes <= 2 else n_classes
-        encoded_y = encoded_y_int.astype(float, copy=False)
-
-        # From here on, it is additional to the HGBT case.
-        # expose n_classes_ attribute
-        self.n_classes_ = n_classes
-        if sample_weight is None:
-            n_trim_classes = n_classes
-        else:
-            n_trim_classes = np.count_nonzero(np.bincount(encoded_y_int, sample_weight))
-
+    def _validate_y(self, y, sample_weight):
+        check_classification_targets(y)
+        self.classes_, y = np.unique(y, return_inverse=True)
+        n_trim_classes = np.count_nonzero(np.bincount(y, sample_weight))
         if n_trim_classes < 2:
             raise ValueError(
                 "y contains %d class after sample_weight "
                 "trimmed classes with zero weights, while a "
                 "minimum of 2 classes are required." % n_trim_classes
             )
-        return encoded_y
-
-    def _get_loss(self, sample_weight):
-        if self.loss == "log_loss":
-            if self.n_classes_ == 2:
-                return HalfBinomialLoss(sample_weight=sample_weight)
-            else:
-                return HalfMultinomialLoss(
-                    sample_weight=sample_weight, n_classes=self.n_classes_
-                )
-        elif self.loss == "exponential":
-            if self.n_classes_ > 2:
-                raise ValueError(
-                    f"loss='{self.loss}' is only suitable for a binary classification "
-                    f"problem, you have n_classes={self.n_classes_}. "
-                    "Please use loss='log_loss' instead."
-                )
-            else:
-                return ExponentialLoss(sample_weight=sample_weight)
+        self._n_classes = len(self.classes_)
+        # expose n_classes_ attribute
+        self.n_classes_ = self._n_classes
+        return y
 
     def decision_function(self, X):
         """Compute the decision function of ``X``.
@@ -1530,7 +1233,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Returns
         -------
@@ -1541,7 +1244,9 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
             :term:`classes_`. Regression and binary classification produce an
             array of shape (n_samples,).
         """
-        X = self._validate_X_predict(X)
+        X = self._validate_data(
+            X, dtype=DTYPE, order="C", accept_sparse="csr", reset=False
+        )
         raw_predictions = self._raw_predict(X)
         if raw_predictions.shape[1] == 1:
             return raw_predictions.ravel()
@@ -1558,7 +1263,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Yields
         ------
@@ -1579,7 +1284,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Returns
         -------
@@ -1587,11 +1292,8 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
             The predicted values.
         """
         raw_predictions = self.decision_function(X)
-        if raw_predictions.ndim == 1:  # decision_function already squeezed it
-            encoded_classes = (raw_predictions >= 0).astype(int)
-        else:
-            encoded_classes = np.argmax(raw_predictions, axis=1)
-        return self.classes_[encoded_classes]
+        encoded_labels = self._loss._raw_prediction_to_decision(raw_predictions)
+        return self.classes_.take(encoded_labels, axis=0)
 
     def staged_predict(self, X):
         """Predict class at each stage for X.
@@ -1604,21 +1306,16 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Yields
         ------
         y : generator of ndarray of shape (n_samples,)
             The predicted value of the input samples.
         """
-        if self.n_classes_ == 2:  # n_trees_per_iteration_ = 1
-            for raw_predictions in self._staged_raw_predict(X):
-                encoded_classes = (raw_predictions.squeeze() >= 0).astype(int)
-                yield self.classes_.take(encoded_classes, axis=0)
-        else:
-            for raw_predictions in self._staged_raw_predict(X):
-                encoded_classes = np.argmax(raw_predictions, axis=1)
-                yield self.classes_.take(encoded_classes, axis=0)
+        for raw_predictions in self._staged_raw_predict(X):
+            encoded_labels = self._loss._raw_prediction_to_decision(raw_predictions)
+            yield self.classes_.take(encoded_labels, axis=0)
 
     def predict_proba(self, X):
         """Predict class probabilities for X.
@@ -1628,7 +1325,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Returns
         -------
@@ -1642,7 +1339,14 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
             If the ``loss`` does not support probabilities.
         """
         raw_predictions = self.decision_function(X)
-        return self._loss.predict_proba(raw_predictions)
+        try:
+            return self._loss._raw_prediction_to_proba(raw_predictions)
+        except NotFittedError:
+            raise
+        except AttributeError as e:
+            raise AttributeError(
+                "loss=%r does not support predict_proba" % self.loss
+            ) from e
 
     def predict_log_proba(self, X):
         """Predict class log-probabilities for X.
@@ -1652,7 +1356,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Returns
         -------
@@ -1679,7 +1383,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Yields
         ------
@@ -1688,7 +1392,7 @@ class GradientBoostingClassifier(ClassifierMixin, BaseGradientBoosting):
         """
         try:
             for raw_predictions in self._staged_raw_predict(X):
-                yield self._loss.predict_proba(raw_predictions)
+                yield self._loss._raw_prediction_to_proba(raw_predictions)
         except NotFittedError:
             raise
         except AttributeError as e:
@@ -1705,9 +1409,8 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
     each stage a regression tree is fit on the negative gradient of the given
     loss function.
 
-    :class:`~sklearn.ensemble.HistGradientBoostingRegressor` is a much faster variant
-    of this algorithm for intermediate and large datasets (`n_samples >= 10_000`) and
-    supports monotonic constraints.
+    :class:`sklearn.ensemble.HistGradientBoostingRegressor` is a much faster
+    variant of this algorithm for intermediate datasets (`n_samples >= 10_000`).
 
     Read more in the :ref:`User Guide <gradient_boosting>`.
 
@@ -1720,10 +1423,6 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         regression and is a robust loss function. 'huber' is a
         combination of the two. 'quantile' allows quantile regression (use
         `alpha` to specify the quantile).
-        See
-        :ref:`sphx_glr_auto_examples_ensemble_plot_gradient_boosting_quantile.py`
-        for an example that demonstrates quantile regression for creating
-        prediction intervals with `loss='quantile'`.
 
     learning_rate : float, default=0.1
         Learning rate shrinks the contribution of each tree by `learning_rate`.
@@ -1745,10 +1444,13 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         Values must be in the range `(0.0, 1.0]`.
 
     criterion : {'friedman_mse', 'squared_error'}, default='friedman_mse'
-        This parameter has no effect.
+        The function to measure the quality of a split. Supported criteria are
+        "friedman_mse" for the mean squared error with improvement score by
+        Friedman, "squared_error" for mean squared error. The default value of
+        "friedman_mse" is generally the best as it can provide a better
+        approximation in some cases.
 
-        .. deprecated:: 1.9
-           `criterion` is deprecated and will be removed in 1.11.
+        .. versionadded:: 0.18
 
     min_samples_split : int or float, default=2
         The minimum number of samples required to split an internal node:
@@ -1756,6 +1458,9 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         - If int, values must be in the range `[2, inf)`.
         - If float, values must be in the range `(0.0, 1.0]` and `min_samples_split`
           will be `ceil(min_samples_split * n_samples)`.
+
+        .. versionchanged:: 0.18
+           Added float values for fractions.
 
     min_samples_leaf : int or float, default=1
         The minimum number of samples required to be at a leaf node.
@@ -1767,6 +1472,9 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         - If int, values must be in the range `[1, inf)`.
         - If float, values must be in the range `(0.0, 1.0)` and `min_samples_leaf`
           will be `ceil(min_samples_leaf * n_samples)`.
+
+        .. versionchanged:: 0.18
+           Added float values for fractions.
 
     min_weight_fraction_leaf : float, default=0.0
         The minimum weighted fraction of the sum total of weights (of all
@@ -1799,6 +1507,8 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
 
         ``N``, ``N_t``, ``N_t_R`` and ``N_t_L`` all refer to the weighted sum,
         if ``sample_weight`` is passed.
+
+        .. versionadded:: 0.19
 
     init : estimator or 'zero', default=None
         An estimator object that is used to compute the initial predictions.
@@ -1861,6 +1571,8 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         early stopping. Values must be in the range `(0.0, 1.0)`.
         Only used if ``n_iter_no_change`` is set to an integer.
 
+        .. versionadded:: 0.20
+
     n_iter_no_change : int, default=None
         ``n_iter_no_change`` is used to decide if early stopping will be used
         to terminate training when validation score is not improving. By
@@ -1870,8 +1582,8 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         improving in all of the previous ``n_iter_no_change`` numbers of
         iterations.
         Values must be in the range `[1, inf)`.
-        See
-        :ref:`sphx_glr_auto_examples_ensemble_plot_gradient_boosting_early_stopping.py`.
+
+        .. versionadded:: 0.20
 
     tol : float, default=1e-4
         Tolerance for the early stopping. When the loss is not improving
@@ -1879,33 +1591,24 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         number), the training stops.
         Values must be in the range `[0.0, inf)`.
 
+        .. versionadded:: 0.20
+
     ccp_alpha : non-negative float, default=0.0
         Complexity parameter used for Minimal Cost-Complexity Pruning. The
         subtree with the largest cost complexity that is smaller than
         ``ccp_alpha`` will be chosen. By default, no pruning is performed.
         Values must be in the range `[0.0, inf)`.
-        See :ref:`minimal_cost_complexity_pruning` for details. See
-        :ref:`sphx_glr_auto_examples_tree_plot_cost_complexity_pruning.py`
-        for an example of such pruning.
+        See :ref:`minimal_cost_complexity_pruning` for details.
+
+        .. versionadded:: 0.22
 
     Attributes
     ----------
-    n_estimators_ : int
-        The number of estimators as selected by early stopping (if
-        ``n_iter_no_change`` is specified). Otherwise it is set to
-        ``n_estimators``.
-
-    n_trees_per_iteration_ : int
-        The number of trees that are built at each iteration. For regressors, this is
-        always 1.
-
-        .. versionadded:: 1.4.0
-
     feature_importances_ : ndarray of shape (n_features,)
         The impurity-based feature importances.
         The higher, the more important the feature.
         The importance of a feature is computed as the (normalized)
-        total reduction of the MSE brought by that feature.  It is also
+        total reduction of the criterion brought by that feature.  It is also
         known as the Gini importance.
 
         Warning: impurity-based feature importances can be misleading for
@@ -1937,14 +1640,21 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         If ``subsample == 1`` this is the loss on the training data.
 
     init_ : estimator
-        The estimator that provides the initial predictions. Set via the ``init``
-        argument.
+        The estimator that provides the initial predictions.
+        Set via the ``init`` argument or ``loss.init_estimator``.
 
     estimators_ : ndarray of DecisionTreeRegressor of shape (n_estimators, 1)
         The collection of fitted sub-estimators.
 
+    n_estimators_ : int
+        The number of estimators as selected by early stopping (if
+        ``n_iter_no_change`` is specified). Otherwise it is set to
+        ``n_estimators``.
+
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -1966,7 +1676,7 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
     -----
     The features are always randomly permuted at each split. Therefore,
     the best found split may vary, even with the same training data and
-    ``max_features=n_features``, if the improvement of the MSE is
+    ``max_features=n_features``, if the improvement of the criterion is
     identical for several splits enumerated during the search of the best
     split. To obtain a deterministic behaviour during fitting,
     ``random_state`` has to be fixed.
@@ -1993,14 +1703,9 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
     >>> reg.fit(X_train, y_train)
     GradientBoostingRegressor(random_state=0)
     >>> reg.predict(X_test[1:2])
-    array([-61.1])
+    array([-61...])
     >>> reg.score(X_test, y_test)
     0.4...
-
-    For a detailed example of utilizing
-    :class:`~sklearn.ensemble.GradientBoostingRegressor`
-    to fit an ensemble of weak predictive models, please refer to
-    :ref:`sphx_glr_auto_examples_ensemble_plot_gradient_boosting_regression.py`.
     """
 
     _parameter_constraints: dict = {
@@ -2017,7 +1722,7 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         learning_rate=0.1,
         n_estimators=100,
         subsample=1.0,
-        criterion="deprecated",
+        criterion="friedman_mse",
         min_samples_split=2,
         min_samples_leaf=1,
         min_weight_fraction_leaf=0.0,
@@ -2059,17 +1764,10 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
             ccp_alpha=ccp_alpha,
         )
 
-    def _encode_y(self, y=None, sample_weight=None):
-        # Just convert y to the expected dtype
-        self.n_trees_per_iteration_ = 1
-        y = y.astype(np.float64, copy=False)
+    def _validate_y(self, y, sample_weight=None):
+        if y.dtype.kind == "O":
+            y = y.astype(DOUBLE)
         return y
-
-    def _get_loss(self, sample_weight):
-        if self.loss in ("quantile", "huber"):
-            return _LOSSES[self.loss](sample_weight=sample_weight, quantile=self.alpha)
-        else:
-            return _LOSSES[self.loss](sample_weight=sample_weight)
 
     def predict(self, X):
         """Predict regression target for X.
@@ -2079,14 +1777,16 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Returns
         -------
         y : ndarray of shape (n_samples,)
             The predicted values.
         """
-        X = self._validate_X_predict(X)
+        X = self._validate_data(
+            X, dtype=DTYPE, order="C", accept_sparse="csr", reset=False
+        )
         # In regression we can directly return the raw value from the trees.
         return self._raw_predict(X).ravel()
 
@@ -2101,7 +1801,7 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, it will be converted to
             ``dtype=np.float32`` and if a sparse matrix is provided
-            to a sparse ``csr_array``.
+            to a sparse ``csr_matrix``.
 
         Yields
         ------
@@ -2114,12 +1814,14 @@ class GradientBoostingRegressor(RegressorMixin, BaseGradientBoosting):
     def apply(self, X):
         """Apply trees in the ensemble to X, return leaf indices.
 
+        .. versionadded:: 0.17
+
         Parameters
         ----------
         X : {array-like, sparse matrix} of shape (n_samples, n_features)
             The input samples. Internally, its dtype will be converted to
             ``dtype=np.float32``. If a sparse matrix is provided, it will
-            be converted to a sparse ``csr_array``.
+            be converted to a sparse ``csr_matrix``.
 
         Returns
         -------

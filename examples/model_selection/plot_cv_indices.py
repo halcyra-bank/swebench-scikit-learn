@@ -12,23 +12,19 @@ for comparison.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import matplotlib.pyplot as plt
-import numpy as np
-from matplotlib.patches import Patch
-
 from sklearn.model_selection import (
-    GroupKFold,
-    GroupShuffleSplit,
+    TimeSeriesSplit,
     KFold,
     ShuffleSplit,
-    StratifiedGroupKFold,
     StratifiedKFold,
+    GroupShuffleSplit,
+    GroupKFold,
     StratifiedShuffleSplit,
-    TimeSeriesSplit,
+    StratifiedGroupKFold,
 )
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 
 rng = np.random.RandomState(1338)
 cmap_data = plt.cm.Paired
@@ -102,10 +98,9 @@ visualize_groups(y, groups, "no groups")
 
 def plot_cv_indices(cv, X, y, group, ax, n_splits, lw=10):
     """Create a sample plot for indices of a cross-validation object."""
-    use_groups = "Group" in type(cv).__name__
-    groups = group if use_groups else None
+
     # Generate the training/testing visualizations for each CV split
-    for ii, (tr, tt) in enumerate(cv.split(X=X, y=y, groups=groups)):
+    for ii, (tr, tt) in enumerate(cv.split(X=X, y=y, groups=group)):
         # Fill in indices with the training/test groups
         indices = np.array([np.nan] * len(X))
         indices[tt] = 1

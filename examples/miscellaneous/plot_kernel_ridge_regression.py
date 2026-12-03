@@ -17,9 +17,9 @@ consists of a sinusoidal target function and strong noise added to every fifth
 datapoint.
 
 """
-
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# %%
+# Authors: Jan Hendrik Metzen <jhm@informatik.uni-bremen.de>
+# License: BSD 3 clause
 
 # %%
 # Generate sample data
@@ -40,9 +40,9 @@ X_plot = np.linspace(0, 5, 100000)[:, None]
 # Construct the kernel-based regression models
 # --------------------------------------------
 
-from sklearn.kernel_ridge import KernelRidge
 from sklearn.model_selection import GridSearchCV
 from sklearn.svm import SVR
+from sklearn.kernel_ridge import KernelRidge
 
 train_size = 100
 
@@ -203,7 +203,6 @@ common_params = {
     "scoring": "neg_mean_squared_error",
     "negate_score": True,
     "score_name": "Mean Squared Error",
-    "score_type": "test",
     "std_display_style": None,
     "ax": ax,
 }

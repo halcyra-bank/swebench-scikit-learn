@@ -24,16 +24,15 @@ those effects.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Narine Kokhlikyan <narine@slice.com>
+# License: BSD
 
-from time import time
-
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.ticker import NullFormatter
+import matplotlib.pyplot as plt
 
-from sklearn import datasets, manifold
+from matplotlib.ticker import NullFormatter
+from sklearn import manifold, datasets
+from time import time
 
 n_samples = 150
 n_components = 2
@@ -63,7 +62,7 @@ for i, perplexity in enumerate(perplexities):
         init="random",
         random_state=0,
         perplexity=perplexity,
-        max_iter=300,
+        n_iter=300,
     )
     Y = tsne.fit_transform(X)
     t1 = time()
@@ -93,7 +92,7 @@ for i, perplexity in enumerate(perplexities):
         random_state=0,
         perplexity=perplexity,
         learning_rate="auto",
-        max_iter=300,
+        n_iter=300,
     )
     Y = tsne.fit_transform(X)
     t1 = time()
@@ -130,7 +129,7 @@ for i, perplexity in enumerate(perplexities):
         init="random",
         random_state=0,
         perplexity=perplexity,
-        max_iter=400,
+        n_iter=400,
     )
     Y = tsne.fit_transform(X)
     t1 = time()

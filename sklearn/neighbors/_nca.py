@@ -2,34 +2,26 @@
 Neighborhood Component Analysis
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: William de Vazelhes <wdevazelhes@gmail.com>
+#          John Chiotellis <ioannis.chiotellis@in.tum.de>
+# License: BSD 3 clause
 
+from warnings import warn
+from numbers import Integral, Real
+import numpy as np
 import sys
 import time
-from numbers import Integral, Real
-from warnings import warn
-
-import numpy as np
 from scipy.optimize import minimize
-from scipy.sparse import issparse
-
-from sklearn.base import (
-    BaseEstimator,
-    ClassNamePrefixFeaturesOutMixin,
-    TransformerMixin,
-    _fit_context,
-)
-from sklearn.decomposition import PCA
-from sklearn.exceptions import ConvergenceWarning
-from sklearn.metrics import pairwise_distances
-from sklearn.preprocessing import LabelEncoder
-from sklearn.utils._param_validation import Interval, StrOptions
-from sklearn.utils.extmath import safe_sparse_dot, softmax
-from sklearn.utils.fixes import _get_additional_lbfgs_options_dict
-from sklearn.utils.multiclass import check_classification_targets
-from sklearn.utils.random import check_random_state
-from sklearn.utils.validation import check_array, check_is_fitted, validate_data
+from ..utils.extmath import softmax
+from ..metrics import pairwise_distances
+from ..base import BaseEstimator, TransformerMixin, ClassNamePrefixFeaturesOutMixin
+from ..preprocessing import LabelEncoder
+from ..decomposition import PCA
+from ..utils.multiclass import check_classification_targets
+from ..utils.random import check_random_state
+from ..utils.validation import check_is_fitted, check_array
+from ..utils._param_validation import Interval, StrOptions
+from ..exceptions import ConvergenceWarning
 
 
 class NeighborhoodComponentsAnalysis(
@@ -58,8 +50,8 @@ class NeighborhoodComponentsAnalysis(
 
         - `'auto'`
             Depending on `n_components`, the most reasonable initialization
-            is chosen. If `n_components <= min(n_features, n_classes - 1)`
-            we use `'lda'`, as it uses labels information. If not, but
+            will be chosen. If `n_components <= n_classes` we use `'lda'`, as
+            it uses labels information. If not, but
             `n_components < min(n_features, n_samples)`, we use `'pca'`, as
             it projects data in meaningful directions (those of higher
             variance). Otherwise, we just use `'identity'`.
@@ -132,6 +124,8 @@ class NeighborhoodComponentsAnalysis(
     n_features_in_ : int
         Number of features seen during :term:`fit`.
 
+        .. versionadded:: 0.24
+
     n_iter_ : int
         Counts the number of iterations performed by the optimizer.
 
@@ -155,7 +149,7 @@ class NeighborhoodComponentsAnalysis(
     .. [1] J. Goldberger, G. Hinton, S. Roweis, R. Salakhutdinov.
            "Neighbourhood Components Analysis". Advances in Neural Information
            Processing Systems. 17, 513-520, 2005.
-           https://www.cs.toronto.edu/~rsalakhu/papers/ncanips.pdf
+           http://www.cs.nyu.edu/~roweis/papers/ncanips.pdf
 
     .. [2] Wikipedia entry on Neighborhood Components Analysis
            https://en.wikipedia.org/wiki/Neighbourhood_components_analysis
@@ -221,15 +215,13 @@ class NeighborhoodComponentsAnalysis(
         self.verbose = verbose
         self.random_state = random_state
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y):
         """Fit the model according to the given training data.
 
         Parameters
         ----------
-        X : {array-like, sparse matrix} of shape (n_samples, n_features)
-            The training samples. Sparse matrices are only supported for
-            ``init`` in ``['pca', 'random', 'identity']``.
+        X : array-like of shape (n_samples, n_features)
+            The training samples.
 
         y : array-like of shape (n_samples,)
             The corresponding training labels.
@@ -239,16 +231,10 @@ class NeighborhoodComponentsAnalysis(
         self : object
             Fitted estimator.
         """
+        self._validate_params()
+
         # Validate the inputs X and y, and converts y to numerical classes.
-        X, y = validate_data(
-            self,
-            X,
-            y,
-            validate_separately=(
-                {"accept_sparse": True, "ensure_min_samples": 2},
-                {"accept_sparse": False, "ensure_2d": False},
-            ),
-        )
+        X, y = self._validate_data(X, y, ensure_min_samples=2)
         check_classification_targets(y)
         y = LabelEncoder().fit_transform(y)
 
@@ -321,10 +307,7 @@ class NeighborhoodComponentsAnalysis(
             "jac": True,
             "x0": transformation,
             "tol": self.tol,
-            "options": dict(
-                maxiter=self.max_iter,
-                **_get_additional_lbfgs_options_dict("disp", disp),
-            ),
+            "options": dict(maxiter=self.max_iter, disp=disp),
             "callback": self._callback,
         }
 
@@ -334,6 +317,7 @@ class NeighborhoodComponentsAnalysis(
 
         # Reshape the solution found by the optimizer
         self.components_ = opt_result.x.reshape(-1, X.shape[1])
+        self._n_features_out = self.components_.shape[1]
 
         # Stop timer
         t_train = time.time() - t_train
@@ -358,9 +342,8 @@ class NeighborhoodComponentsAnalysis(
 
         Parameters
         ----------
-        X : {array-like, sparse matrix} of shape (n_samples, n_features)
-            The training samples. Sparse matrices are only supported for
-            ``init`` in ``['pca', 'random', 'identity']``.
+        X : array-like of shape (n_samples, n_features)
+            Data samples.
 
         Returns
         -------
@@ -374,18 +357,17 @@ class NeighborhoodComponentsAnalysis(
         """
 
         check_is_fitted(self)
-        X = validate_data(self, X, reset=False, accept_sparse=True)
+        X = self._validate_data(X, reset=False)
 
-        return safe_sparse_dot(X, self.components_.T, dense_output=True)
+        return np.dot(X, self.components_.T)
 
     def _initialize(self, X, y, init):
         """Initialize the transformation.
 
         Parameters
         ----------
-        X : {array-like, sparse matrix} of shape (n_samples, n_features)
-            The training samples. Sparse matrices are only supported for
-            ``init`` in ``['pca', 'random', 'identity']``.
+        X : array-like of shape (n_samples, n_features)
+            The training samples.
 
         y : array-like of shape (n_samples,)
             The training labels.
@@ -406,11 +388,6 @@ class NeighborhoodComponentsAnalysis(
         elif isinstance(init, np.ndarray):
             pass
         else:
-            if issparse(X) and init not in ("pca", "random", "identity"):
-                raise ValueError(
-                    "Sparse input is only supported for init in "
-                    "['pca', 'random', 'identity']"
-                )
             n_samples, n_features = X.shape
             n_components = self.n_components or n_features
             if init == "auto":
@@ -439,7 +416,7 @@ class NeighborhoodComponentsAnalysis(
                     pca.fit(X)
                     transformation = pca.components_
                 elif init == "lda":
-                    from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+                    from ..discriminant_analysis import LinearDiscriminantAnalysis
 
                     lda = LinearDiscriminantAnalysis(n_components=n_components)
                     if self.verbose:
@@ -506,9 +483,7 @@ class NeighborhoodComponentsAnalysis(
         t_funcall = time.time()
 
         transformation = transformation.reshape(-1, X.shape[1])
-        X_embedded = safe_sparse_dot(
-            X, transformation.T, dense_output=True
-        )  # (n_samples, n_components)
+        X_embedded = np.dot(X, transformation.T)  # (n_samples, n_components)
 
         # Compute softmax distances
         p_ij = pairwise_distances(X_embedded, squared=True)
@@ -524,9 +499,7 @@ class NeighborhoodComponentsAnalysis(
         weighted_p_ij = masked_p_ij - p_ij * p
         weighted_p_ij_sym = weighted_p_ij + weighted_p_ij.T
         np.fill_diagonal(weighted_p_ij_sym, -weighted_p_ij.sum(axis=0))
-        gradient = 2 * safe_sparse_dot(
-            X_embedded.T.dot(weighted_p_ij_sym), X, dense_output=True
-        )
+        gradient = 2 * X_embedded.T.dot(weighted_p_ij_sym).dot(X)
         # time complexity of the gradient: O(n_components x n_samples x (
         # n_samples + n_features))
 
@@ -542,17 +515,5 @@ class NeighborhoodComponentsAnalysis(
 
         return sign * loss, sign * gradient.ravel()
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.target_tags.required = True
-        tags.input_tags.sparse = isinstance(self.init, str) and self.init in (
-            "pca",
-            "random",
-            "identity",
-        )
-        return tags
-
-    @property
-    def _n_features_out(self):
-        """Number of transformed output features."""
-        return self.components_.shape[0]
+    def _more_tags(self):
+        return {"requires_y": True}

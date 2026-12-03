@@ -15,8 +15,9 @@ experiments:
   as the "ground truth labels".
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Olivier Grisel <olivier.grisel@ensta.org>
+#         Arturo Amor <david-arturo.amor-quiroz@inria.fr>
+# License: BSD 3 clause
 
 # %%
 # Defining the list of metrics to evaluate

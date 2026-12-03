@@ -2,19 +2,17 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-from sklearn.ensemble._hist_gradient_boosting.common import (
-    G_H_DTYPE,
-    HISTOGRAM_DTYPE,
-    X_BINNED_DTYPE,
-    MonotonicConstraint,
-)
-from sklearn.ensemble._hist_gradient_boosting.histogram import HistogramBuilder
+from sklearn.ensemble._hist_gradient_boosting.common import HISTOGRAM_DTYPE
+from sklearn.ensemble._hist_gradient_boosting.common import G_H_DTYPE
+from sklearn.ensemble._hist_gradient_boosting.common import X_BINNED_DTYPE
+from sklearn.ensemble._hist_gradient_boosting.common import MonotonicConstraint
 from sklearn.ensemble._hist_gradient_boosting.splitting import (
     Splitter,
     compute_node_value,
 )
-from sklearn.utils._openmp_helpers import _openmp_effective_n_threads
+from sklearn.ensemble._hist_gradient_boosting.histogram import HistogramBuilder
 from sklearn.utils._testing import skip_if_32bit
+from sklearn.utils._openmp_helpers import _openmp_effective_n_threads
 
 n_threads = _openmp_effective_n_threads()
 
@@ -323,65 +321,6 @@ def test_split_indices():
     # count statistics anticipated when looking for the best split.
     assert samples_left.shape[0] == si_root.n_samples_left
     assert samples_right.shape[0] == si_root.n_samples_right
-
-
-@pytest.mark.parametrize("is_categorical", [False, True])
-def test_split_indices_single_threaded_matches_multi_threaded(is_categorical):
-    # split_indices partitions the samples serially when there are too few of
-    # them per thread: both paths should give the same children, in the same
-    # order, for a node in the middle of the partition and for the root.
-    rng = np.random.RandomState(0)
-    n_samples, n_features, n_bins = 10_000, 3, 32
-    missing_values_bin_idx = n_bins - 1
-
-    X_binned = rng.randint(0, n_bins, size=(n_samples, n_features))
-    X_binned = np.asfortranarray(X_binned, dtype=X_BINNED_DTYPE)
-    all_gradients = np.where(X_binned[:, 0] < n_bins // 2, -1.0, 1.0)
-    all_gradients = (all_gradients + 0.1 * rng.randn(n_samples)).astype(G_H_DTYPE)
-    all_hessians = np.ones(1, dtype=G_H_DTYPE)
-    sample_indices = np.arange(n_samples, dtype=np.uint32)
-    builder = HistogramBuilder(X_binned, n_bins, all_gradients, all_hessians, True, 1)
-    histograms = builder.compute_histograms_brute(sample_indices)
-
-    def make_splitter(n_threads, active_wait):
-        return Splitter(
-            X_binned,
-            n_bins_non_missing=np.full(n_features, n_bins - 1, dtype=np.uint32),
-            missing_values_bin_idx=missing_values_bin_idx,
-            has_missing_values=np.ones(n_features, dtype=np.uint8),
-            is_categorical=np.full(n_features, is_categorical, dtype=np.uint8),
-            monotonic_cst=np.zeros(n_features, dtype=np.int8),
-            l2_regularization=0.0,
-            min_hessian_to_split=1e-3,
-            min_samples_leaf=1,
-            min_gain_to_split=0.0,
-            hessians_are_constant=True,
-            n_threads=n_threads,
-            active_wait=active_wait,
-        )
-
-    # With 4 threads and active wait, 10_000 samples are enough to use threads.
-    single_threaded = make_splitter(n_threads=1, active_wait=False)
-    multi_threaded = make_splitter(n_threads=4, active_wait=True)
-
-    sum_gradients = all_gradients.sum()
-    value = compute_node_value(sum_gradients, n_samples, -np.inf, np.inf, 0.0)
-    split_info = single_threaded.find_node_split(
-        n_samples, histograms, sum_gradients, n_samples, value
-    )
-    assert split_info.gain > 0
-    assert bool(split_info.is_categorical) == is_categorical
-
-    for start, stop in [(1_000, 9_000), (0, n_samples)]:
-        results = [
-            splitter.split_indices(split_info, splitter.partition[start:stop])
-            for splitter in (single_threaded, multi_threaded)
-        ]
-        assert results[0][2] == results[1][2]
-        assert 0 < results[0][2] < stop - start
-        assert_array_equal(results[0][0], results[1][0])
-        assert_array_equal(results[0][1], results[1][1])
-        assert_array_equal(single_threaded.partition, multi_threaded.partition)
 
 
 def test_min_gain_to_split():
@@ -1018,112 +957,3 @@ def test_split_interaction_constraints():
 
     # make sure feature 0 and feature 3 are split on in the constraint setting
     assert set(allowed_features) == set(split_features)
-
-
-@pytest.mark.parametrize("forbidden_features", [set(), {1, 3}])
-def test_split_feature_fraction_per_split(forbidden_features):
-    """Check that feature_fraction_per_split is respected.
-
-    Because we set `n_features = 4` and `feature_fraction_per_split = 0.25`, it means
-    that calling `splitter.find_node_split` will be allowed to select a split for a
-    single completely random feature at each call. So if we iterate enough, we should
-    cover all the allowed features, irrespective of the values of the gradients and
-    Hessians of the objective.
-    """
-    n_features = 4
-    allowed_features = np.array(
-        list(set(range(n_features)) - forbidden_features), dtype=np.uint32
-    )
-    n_bins = 5
-    n_samples = 40
-    l2_regularization = 0.0
-    min_hessian_to_split = 1e-3
-    min_samples_leaf = 1
-    min_gain_to_split = 0.0
-    rng = np.random.default_rng(42)
-
-    sample_indices = np.arange(n_samples, dtype=np.uint32)
-    all_gradients = rng.uniform(low=0.5, high=1, size=n_samples).astype(G_H_DTYPE)
-    sum_gradients = all_gradients.sum()
-    all_hessians = np.ones(1, dtype=G_H_DTYPE)
-    sum_hessians = n_samples
-    hessians_are_constant = True
-
-    X_binned = np.asfortranarray(
-        rng.integers(low=0, high=n_bins - 1, size=(n_samples, n_features)),
-        dtype=X_BINNED_DTYPE,
-    )
-    X_binned = np.asfortranarray(X_binned, dtype=X_BINNED_DTYPE)
-    builder = HistogramBuilder(
-        X_binned,
-        n_bins,
-        all_gradients,
-        all_hessians,
-        hessians_are_constant,
-        n_threads,
-    )
-    histograms = builder.compute_histograms_brute(sample_indices)
-    value = compute_node_value(
-        sum_gradients, sum_hessians, -np.inf, np.inf, l2_regularization
-    )
-    n_bins_non_missing = np.array([n_bins] * X_binned.shape[1], dtype=np.uint32)
-    has_missing_values = np.array([False] * X_binned.shape[1], dtype=np.uint8)
-    monotonic_cst = np.array(
-        [MonotonicConstraint.NO_CST] * X_binned.shape[1], dtype=np.int8
-    )
-    is_categorical = np.zeros_like(monotonic_cst, dtype=np.uint8)
-    missing_values_bin_idx = n_bins - 1
-
-    params = dict(
-        X_binned=X_binned,
-        n_bins_non_missing=n_bins_non_missing,
-        missing_values_bin_idx=missing_values_bin_idx,
-        has_missing_values=has_missing_values,
-        is_categorical=is_categorical,
-        monotonic_cst=monotonic_cst,
-        l2_regularization=l2_regularization,
-        min_hessian_to_split=min_hessian_to_split,
-        min_samples_leaf=min_samples_leaf,
-        min_gain_to_split=min_gain_to_split,
-        hessians_are_constant=hessians_are_constant,
-        rng=rng,
-    )
-    splitter_subsample = Splitter(
-        feature_fraction_per_split=0.25,  # THIS is the important setting here.
-        **params,
-    )
-    splitter_all_features = Splitter(feature_fraction_per_split=1.0, **params)
-
-    assert np.all(sample_indices == splitter_subsample.partition)
-
-    split_features_subsample = []
-    split_features_all = []
-    # The loop is to ensure that we split at least once on each feature.
-    # This is tracked by split_features and checked at the end.
-    for i in range(20):
-        si_root = splitter_subsample.find_node_split(
-            n_samples,
-            histograms,
-            sum_gradients,
-            sum_hessians,
-            value,
-            allowed_features=allowed_features,
-        )
-        split_features_subsample.append(si_root.feature_idx)
-
-        # This second splitter is our "counterfactual".
-        si_root = splitter_all_features.find_node_split(
-            n_samples,
-            histograms,
-            sum_gradients,
-            sum_hessians,
-            value,
-            allowed_features=allowed_features,
-        )
-        split_features_all.append(si_root.feature_idx)
-
-    # Make sure all features are split on.
-    assert set(split_features_subsample) == set(allowed_features)
-
-    # Make sure, our counterfactual always splits on same feature.
-    assert len(set(split_features_all)) == 1

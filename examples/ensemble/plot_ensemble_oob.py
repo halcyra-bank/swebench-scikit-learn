@@ -20,13 +20,15 @@ error stabilizes.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-from collections import OrderedDict
+# Author: Kian Ho <hui.kian.ho@gmail.com>
+#         Gilles Louppe <g.louppe@gmail.com>
+#         Andreas Mueller <amueller@ais.uni-bonn.de>
+#
+# License: BSD 3 Clause
 
 import matplotlib.pyplot as plt
 
+from collections import OrderedDict
 from sklearn.datasets import make_classification
 from sklearn.ensemble import RandomForestClassifier
 

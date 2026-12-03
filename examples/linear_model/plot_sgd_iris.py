@@ -9,15 +9,11 @@ are represented by the dashed lines.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import matplotlib.pyplot as plt
 import numpy as np
-
+import matplotlib.pyplot as plt
 from sklearn import datasets
-from sklearn.inspection import DecisionBoundaryDisplay
 from sklearn.linear_model import SGDClassifier
+from sklearn.inspection import DecisionBoundaryDisplay
 
 # import some data to play with
 iris = datasets.load_iris()
@@ -26,7 +22,7 @@ iris = datasets.load_iris()
 # avoid this ugly slicing by using a two-dim dataset
 X = iris.data[:, :2]
 y = iris.target
-colors = "byr"
+colors = "bry"
 
 # shuffle
 idx = np.arange(X.shape[0])
@@ -45,6 +41,7 @@ ax = plt.gca()
 DecisionBoundaryDisplay.from_estimator(
     clf,
     X,
+    cmap=plt.cm.Paired,
     ax=ax,
     response_method="predict",
     xlabel=iris.feature_names[0],
@@ -54,12 +51,13 @@ plt.axis("tight")
 
 # Plot also the training points
 for i, color in zip(clf.classes_, colors):
-    idx = (y == i).nonzero()
+    idx = np.where(y == i)
     plt.scatter(
         X[idx, 0],
         X[idx, 1],
         c=color,
         label=iris.target_names[i],
+        cmap=plt.cm.Paired,
         edgecolor="black",
         s=20,
     )

@@ -1,41 +1,45 @@
 """Testing for K-means"""
-
 import re
 import sys
-from io import StringIO
-from unittest.mock import Mock
+import warnings
 
 import numpy as np
-import pytest
-from threadpoolctl import threadpool_info
+from scipy import sparse as sp
 
+import pytest
+
+from sklearn.utils._testing import assert_array_equal
+from sklearn.utils._testing import assert_allclose
+from sklearn.utils.fixes import threadpool_limits
 from sklearn.base import clone
-from sklearn.cluster import KMeans, MiniBatchKMeans, _kmeans, k_means, kmeans_plusplus
-from sklearn.cluster._k_means_common import (
-    CHUNK_SIZE,
-    _euclidean_dense_dense_wrapper,
-    _euclidean_sparse_dense_wrapper,
-    _inertia_dense,
-    _inertia_sparse,
-    _is_same_clustering,
-    _kmeans_plusplus_sample_candidates,
-    _relocate_empty_clusters_dense,
-    _relocate_empty_clusters_sparse,
-)
-from sklearn.cluster._kmeans import _labels_inertia, _mini_batch_step
-from sklearn.datasets import make_blobs
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.metrics import pairwise_distances, pairwise_distances_argmin
-from sklearn.metrics.cluster import v_measure_score
-from sklearn.metrics.pairwise import euclidean_distances
-from sklearn.utils._testing import (
-    assert_allclose,
-    assert_array_equal,
-    create_memmap_backed_data,
-)
+
 from sklearn.utils.extmath import row_norms
-from sklearn.utils.fixes import CSR_CONTAINERS, _sparse_random_array
-from sklearn.utils.parallel import _get_threadpool_controller
+from sklearn.metrics import pairwise_distances
+from sklearn.metrics import pairwise_distances_argmin
+from sklearn.metrics.pairwise import euclidean_distances
+from sklearn.metrics.cluster import v_measure_score
+from sklearn.cluster import KMeans, k_means, kmeans_plusplus
+from sklearn.cluster import MiniBatchKMeans
+from sklearn.cluster._kmeans import _labels_inertia
+from sklearn.cluster._kmeans import _mini_batch_step
+from sklearn.cluster._k_means_common import _relocate_empty_clusters_dense
+from sklearn.cluster._k_means_common import _relocate_empty_clusters_sparse
+from sklearn.cluster._k_means_common import _euclidean_dense_dense_wrapper
+from sklearn.cluster._k_means_common import _euclidean_sparse_dense_wrapper
+from sklearn.cluster._k_means_common import _inertia_dense
+from sklearn.cluster._k_means_common import _inertia_sparse
+from sklearn.cluster._k_means_common import _is_same_clustering
+from sklearn.utils._testing import create_memmap_backed_data
+from sklearn.datasets import make_blobs
+from io import StringIO
+
+# TODO(1.4): Remove
+msg = (
+    r"The default value of `n_init` will change from \d* to 'auto' in 1.4. Set the"
+    r" value of `n_init` explicitly to suppress the warning:FutureWarning"
+)
+pytestmark = pytest.mark.filterwarnings("ignore:" + msg)
 
 # non centered, sparse centers to check the
 centers = np.array(
@@ -50,16 +54,12 @@ n_clusters, n_features = centers.shape
 X, true_labels = make_blobs(
     n_samples=n_samples, centers=centers, cluster_std=1.0, random_state=42
 )
-X_as_any_csr = [container(X) for container in CSR_CONTAINERS]
-data_containers = [np.array] + CSR_CONTAINERS
-data_containers_ids = (
-    ["dense", "sparse_matrix", "sparse_array"]
-    if len(X_as_any_csr) == 2
-    else ["dense", "sparse_matrix"]
+X_csr = sp.csr_matrix(X)
+
+
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
 )
-
-
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
 @pytest.mark.parametrize("algo", ["lloyd", "elkan"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_kmeans_results(array_constr, algo, dtype):
@@ -83,7 +83,9 @@ def test_kmeans_results(array_constr, algo, dtype):
     assert kmeans.n_iter_ == expected_n_iter
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 @pytest.mark.parametrize("algo", ["lloyd", "elkan"])
 def test_kmeans_relocated_clusters(array_constr, algo):
     # check that empty clusters are relocated as expected
@@ -114,7 +116,9 @@ def test_kmeans_relocated_clusters(array_constr, algo):
         assert_allclose(kmeans.cluster_centers_, expected_centers)
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 def test_relocate_empty_clusters(array_constr):
     # test for the _relocate_empty_clusters_(dense/sparse) helpers
 
@@ -157,7 +161,9 @@ def test_relocate_empty_clusters(array_constr):
 
 
 @pytest.mark.parametrize("distribution", ["normal", "blobs"])
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 @pytest.mark.parametrize("tol", [1e-2, 1e-8, 1e-100, 0])
 def test_kmeans_elkan_results(distribution, array_constr, tol, global_random_seed):
     # Check that results are identical between lloyd and elkan algorithms
@@ -205,8 +211,35 @@ def test_kmeans_convergence(algorithm, global_random_seed):
     assert km.n_iter_ < max_iter
 
 
-@pytest.mark.parametrize("X_csr", X_as_any_csr)
-def test_minibatch_update_consistency(X_csr, global_random_seed):
+@pytest.mark.parametrize("algorithm", ["auto", "full"])
+def test_algorithm_auto_full_deprecation_warning(algorithm):
+    X = np.random.rand(100, 2)
+    kmeans = KMeans(algorithm=algorithm)
+    with pytest.warns(
+        FutureWarning,
+        match=(
+            f"algorithm='{algorithm}' is deprecated, it will "
+            "be removed in 1.3. Using 'lloyd' instead."
+        ),
+    ):
+        kmeans.fit(X)
+        assert kmeans._algorithm == "lloyd"
+
+
+@pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
+def test_predict_sample_weight_deprecation_warning(Estimator):
+    X = np.random.rand(100, 2)
+    sample_weight = np.random.uniform(size=100)
+    kmeans = Estimator()
+    kmeans.fit(X, sample_weight=sample_weight)
+    warn_msg = (
+        "'sample_weight' was deprecated in version 1.3 and will be removed in 1.5."
+    )
+    with pytest.warns(FutureWarning, match=warn_msg):
+        kmeans.predict(X, sample_weight=sample_weight)
+
+
+def test_minibatch_update_consistency(global_random_seed):
     # Check that dense and sparse minibatch update give the same results
     rng = np.random.RandomState(global_random_seed)
 
@@ -283,36 +316,28 @@ def _check_fitted_model(km):
     assert km.inertia_ > 0.0
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-    ids=data_containers_ids,
-)
+@pytest.mark.parametrize("data", [X, X_csr], ids=["dense", "sparse"])
 @pytest.mark.parametrize(
     "init",
-    ["random", "k-means++", centers.copy(), lambda X, k, random_state: centers.copy()],
+    ["random", "k-means++", centers, lambda X, k, random_state: centers],
     ids=["random", "k-means++", "ndarray", "callable"],
 )
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-def test_all_init(Estimator, input_data, init):
+def test_all_init(Estimator, data, init):
     # Check KMeans and MiniBatchKMeans with all possible init.
     n_init = 10 if isinstance(init, str) else 1
     km = Estimator(
         init=init, n_clusters=n_clusters, random_state=42, n_init=n_init
-    ).fit(input_data)
+    ).fit(data)
     _check_fitted_model(km)
 
 
 @pytest.mark.parametrize(
     "init",
-    ["random", "k-means++", centers, lambda X, k, random_state: centers.copy()],
+    ["random", "k-means++", centers, lambda X, k, random_state: centers],
     ids=["random", "k-means++", "ndarray", "callable"],
 )
 def test_minibatch_kmeans_partial_fit_init(init):
-    if hasattr(init, "copy"):
-        # Avoid mutating a shared array in place to avoid side effects in other tests.
-        init = init.copy()
-
     # Check MiniBatchKMeans init with partial_fit
     n_init = 10 if isinstance(init, str) else 1
     km = MiniBatchKMeans(
@@ -322,37 +347,6 @@ def test_minibatch_kmeans_partial_fit_init(init):
         # "random" init requires many batches to recover the true labels.
         km.partial_fit(X)
     _check_fitted_model(km)
-
-
-@pytest.mark.parametrize(
-    "init, expected_n_init",
-    [
-        ("k-means++", 1),
-        ("random", "default"),
-        (
-            lambda X, n_clusters, random_state: random_state.uniform(
-                size=(n_clusters, X.shape[1])
-            ),
-            "default",
-        ),
-        ("array-like", 1),
-    ],
-)
-@pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-def test_kmeans_init_auto_with_initial_centroids(Estimator, init, expected_n_init):
-    """Check that `n_init="auto"` chooses the right number of initializations.
-    Non-regression test for #26657:
-    https://github.com/scikit-learn/scikit-learn/pull/26657
-    """
-    n_sample, n_features, n_clusters = 100, 10, 5
-    X = np.random.randn(n_sample, n_features)
-    if init == "array-like":
-        init = np.random.randn(n_clusters, n_features)
-    if expected_n_init == "default":
-        expected_n_init = 3 if Estimator is MiniBatchKMeans else 10
-
-    kmeans = Estimator(n_clusters=n_clusters, init=init, n_init="auto").fit(X)
-    assert kmeans._n_init == expected_n_init
 
 
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
@@ -444,32 +438,25 @@ def test_minibatch_sensible_reassign(global_random_seed):
         n_clusters=20, batch_size=10, random_state=global_random_seed, init="random"
     ).fit(zeroed_X)
     # there should not be too many exact zero cluster centers
-    num_non_zero_clusters = km.cluster_centers_.any(axis=1).sum()
-    assert num_non_zero_clusters > 9, f"{num_non_zero_clusters=} is too small"
+    assert km.cluster_centers_.any(axis=1).sum() > 10
 
     # do the same with batch-size > X.shape[0] (regression test)
     km = MiniBatchKMeans(
         n_clusters=20, batch_size=200, random_state=global_random_seed, init="random"
     ).fit(zeroed_X)
     # there should not be too many exact zero cluster centers
-    num_non_zero_clusters = km.cluster_centers_.any(axis=1).sum()
-    assert num_non_zero_clusters > 9, f"{num_non_zero_clusters=} is too small"
+    assert km.cluster_centers_.any(axis=1).sum() > 10
 
     # do the same with partial_fit API
     km = MiniBatchKMeans(n_clusters=20, random_state=global_random_seed, init="random")
     for i in range(100):
         km.partial_fit(zeroed_X)
     # there should not be too many exact zero cluster centers
-    num_non_zero_clusters = km.cluster_centers_.any(axis=1).sum()
-    assert num_non_zero_clusters > 9, f"{num_non_zero_clusters=} is too small"
+    assert km.cluster_centers_.any(axis=1).sum() > 10
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-    ids=data_containers_ids,
-)
-def test_minibatch_reassign(input_data, global_random_seed):
+@pytest.mark.parametrize("data", [X, X_csr], ids=["dense", "sparse"])
+def test_minibatch_reassign(data, global_random_seed):
     # Check the reassignment part of the minibatch step with very high or very
     # low reassignment ratio.
     perfect_centers = np.empty((n_clusters, n_features))
@@ -482,10 +469,10 @@ def test_minibatch_reassign(input_data, global_random_seed):
     # Give a perfect initialization, but a large reassignment_ratio, as a
     # result many centers should be reassigned and the model should no longer
     # be good
-    score_before = -_labels_inertia(input_data, sample_weight, perfect_centers, 1)[1]
+    score_before = -_labels_inertia(data, sample_weight, perfect_centers, 1)[1]
 
     _mini_batch_step(
-        input_data,
+        data,
         sample_weight,
         perfect_centers,
         centers_new,
@@ -495,14 +482,14 @@ def test_minibatch_reassign(input_data, global_random_seed):
         reassignment_ratio=1,
     )
 
-    score_after = -_labels_inertia(input_data, sample_weight, centers_new, 1)[1]
+    score_after = -_labels_inertia(data, sample_weight, centers_new, 1)[1]
 
     assert score_before > score_after
 
     # Give a perfect initialization, with a small reassignment_ratio,
     # no center should be reassigned.
     _mini_batch_step(
-        input_data,
+        data,
         sample_weight,
         perfect_centers,
         centers_new,
@@ -611,19 +598,6 @@ def test_kmeans_copyx():
     assert_allclose(my_X, X)
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_kmeans_tol_scaled_by_mean_feature_variance(array_constr, dtype):
-    # Check that the tolerance is tol times the mean variance of the features,
-    # also for data far from the origin.
-    X_shifted = (X + 1e3).astype(dtype)
-    km = KMeans(n_clusters=n_clusters, tol=1e-3, random_state=0)
-    km.fit(array_constr(X_shifted))
-
-    expected = 1e-3 * np.var(X_shifted.astype(np.float64), axis=0).mean()
-    assert km._tol == pytest.approx(expected, rel=1e-4)
-
-
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
 def test_score_max_iter(Estimator, global_random_seed):
     # Check that fitting KMeans or MiniBatchKMeans with more iterations gives
@@ -637,7 +611,9 @@ def test_score_max_iter(Estimator, global_random_seed):
     assert s2 > s1
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 @pytest.mark.parametrize(
     "Estimator, algorithm",
     [(KMeans, "lloyd"), (KMeans, "elkan"), (MiniBatchKMeans, None)],
@@ -678,9 +654,8 @@ def test_kmeans_predict(
     assert_array_equal(pred, np.arange(10))
 
 
-@pytest.mark.parametrize("X_csr", X_as_any_csr)
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-def test_dense_sparse(Estimator, X_csr, global_random_seed):
+def test_dense_sparse(Estimator, global_random_seed):
     # Check that the results are the same for dense and sparse input.
     sample_weight = np.random.RandomState(global_random_seed).random_sample(
         (n_samples,)
@@ -698,12 +673,11 @@ def test_dense_sparse(Estimator, X_csr, global_random_seed):
     assert_allclose(km_dense.cluster_centers_, km_sparse.cluster_centers_)
 
 
-@pytest.mark.parametrize("X_csr", X_as_any_csr)
 @pytest.mark.parametrize(
     "init", ["random", "k-means++", centers], ids=["random", "k-means++", "ndarray"]
 )
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-def test_predict_dense_sparse(Estimator, init, X_csr):
+def test_predict_dense_sparse(Estimator, init):
     # check that models trained on sparse input also works for dense input at
     # predict time and vice versa.
     n_init = 10 if isinstance(init, str) else 1
@@ -716,7 +690,9 @@ def test_predict_dense_sparse(Estimator, init, X_csr):
     assert_array_equal(km.predict(X_csr), km.labels_)
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 @pytest.mark.parametrize("dtype", [np.int32, np.int64])
 @pytest.mark.parametrize("init", ["k-means++", "ndarray"])
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
@@ -760,7 +736,7 @@ def test_transform(Estimator, global_random_seed):
     # In particular, diagonal must be 0
     assert_array_equal(Xt.diagonal(), np.zeros(n_clusters))
 
-    # Transforming X should return the pairwise distances between X and the
+    # Transorfming X should return the pairwise distances between X and the
     # centers
     Xt = km.transform(X)
     assert_allclose(Xt, pairwise_distances(X, km.cluster_centers_))
@@ -804,20 +780,9 @@ def test_k_means_function(global_random_seed):
     assert inertia > 0.0
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-    ids=data_containers_ids,
-)
+@pytest.mark.parametrize("data", [X, X_csr], ids=["dense", "sparse"])
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-@pytest.mark.skipif(
-    not any(i for i in threadpool_info() if i["user_api"] == "blas"),
-    reason=(
-        "Fails for some global_random_seed on Atlas which cannot be detected by "
-        "threadpoolctl."
-    ),
-)
-def test_float_precision(Estimator, input_data, global_random_seed):
+def test_float_precision(Estimator, data, global_random_seed):
     # Check that the results are the same for single and double precision.
     km = Estimator(n_init=1, random_state=global_random_seed)
 
@@ -827,7 +792,7 @@ def test_float_precision(Estimator, input_data, global_random_seed):
     labels = {}
 
     for dtype in [np.float64, np.float32]:
-        X = input_data.astype(dtype, copy=False)
+        X = data.astype(dtype, copy=False)
         km.fit(X)
 
         inertia[dtype] = km.inertia_
@@ -845,11 +810,10 @@ def test_float_precision(Estimator, input_data, global_random_seed):
 
     # compare arrays with low precision since the difference between 32 and
     # 64 bit comes from an accumulation of rounding errors.
-    rtol = 1e-4
-    assert_allclose(inertia[np.float32], inertia[np.float64], rtol=rtol)
-    assert_allclose(Xt[np.float32], Xt[np.float64], atol=Xt[np.float64].max() * rtol)
+    assert_allclose(inertia[np.float32], inertia[np.float64], rtol=1e-4)
+    assert_allclose(Xt[np.float32], Xt[np.float64], atol=Xt[np.float64].max() * 1e-4)
     assert_allclose(
-        centers[np.float32], centers[np.float64], atol=centers[np.float64].max() * rtol
+        centers[np.float32], centers[np.float64], atol=centers[np.float64].max() * 1e-4
     )
     assert_array_equal(labels[np.float32], labels[np.float64])
 
@@ -869,18 +833,12 @@ def test_centers_not_mutated(Estimator, dtype):
     assert not np.may_share_memory(km.cluster_centers_, centers_new_type)
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-    ids=data_containers_ids,
-)
-def test_kmeans_init_fitted_centers(input_data):
+@pytest.mark.parametrize("data", [X, X_csr], ids=["dense", "sparse"])
+def test_kmeans_init_fitted_centers(data):
     # Check that starting fitting from a local optimum shouldn't change the
     # solution
-    km1 = KMeans(n_clusters=n_clusters).fit(input_data)
-    km2 = KMeans(n_clusters=n_clusters, init=km1.cluster_centers_, n_init=1).fit(
-        input_data
-    )
+    km1 = KMeans(n_clusters=n_clusters).fit(data)
+    km2 = KMeans(n_clusters=n_clusters, init=km1.cluster_centers_, n_init=1).fit(data)
 
     assert_allclose(km1.cluster_centers_, km2.cluster_centers_)
 
@@ -932,39 +890,31 @@ def test_weighted_vs_repeated(global_random_seed):
     )
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-    ids=data_containers_ids,
-)
+@pytest.mark.parametrize("data", [X, X_csr], ids=["dense", "sparse"])
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-def test_unit_weights_vs_no_weights(Estimator, input_data, global_random_seed):
+def test_unit_weights_vs_no_weights(Estimator, data, global_random_seed):
     # Check that not passing sample weights should be equivalent to passing
     # sample weights all equal to one.
     sample_weight = np.ones(n_samples)
 
     km = Estimator(n_clusters=n_clusters, random_state=global_random_seed, n_init=1)
-    km_none = clone(km).fit(input_data, sample_weight=None)
-    km_ones = clone(km).fit(input_data, sample_weight=sample_weight)
+    km_none = clone(km).fit(data, sample_weight=None)
+    km_ones = clone(km).fit(data, sample_weight=sample_weight)
 
     assert_array_equal(km_none.labels_, km_ones.labels_)
     assert_allclose(km_none.cluster_centers_, km_ones.cluster_centers_)
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-    ids=data_containers_ids,
-)
+@pytest.mark.parametrize("data", [X, X_csr], ids=["dense", "sparse"])
 @pytest.mark.parametrize("Estimator", [KMeans, MiniBatchKMeans])
-def test_scaled_weights(Estimator, input_data, global_random_seed):
+def test_scaled_weights(Estimator, data, global_random_seed):
     # Check that scaling all sample weights by a common factor
     # shouldn't change the result
     sample_weight = np.random.RandomState(global_random_seed).uniform(size=n_samples)
 
     km = Estimator(n_clusters=n_clusters, random_state=global_random_seed, n_init=1)
-    km_orig = clone(km).fit(input_data, sample_weight=sample_weight)
-    km_scaled = clone(km).fit(input_data, sample_weight=0.5 * sample_weight)
+    km_orig = clone(km).fit(data, sample_weight=sample_weight)
+    km_scaled = clone(km).fit(data, sample_weight=0.5 * sample_weight)
 
     assert_array_equal(km_orig.labels_, km_scaled.labels_)
     assert_allclose(km_orig.cluster_centers_, km_scaled.cluster_centers_)
@@ -977,7 +927,9 @@ def test_kmeans_elkan_iter_attribute():
     assert km.n_iter_ == 1
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 def test_kmeans_empty_cluster_relocated(array_constr):
     # check that empty clusters are correctly relocated when using sample
     # weights (#13486)
@@ -999,54 +951,19 @@ def test_result_equal_in_diff_n_threads(Estimator, global_random_seed):
     rnd = np.random.RandomState(global_random_seed)
     X = rnd.normal(size=(50, 10))
 
-    with _get_threadpool_controller().limit(limits=1, user_api="openmp"):
+    with threadpool_limits(limits=1, user_api="openmp"):
         result_1 = (
             Estimator(n_clusters=n_clusters, random_state=global_random_seed)
             .fit(X)
             .labels_
         )
-    with _get_threadpool_controller().limit(limits=2, user_api="openmp"):
+    with threadpool_limits(limits=2, user_api="openmp"):
         result_2 = (
             Estimator(n_clusters=n_clusters, random_state=global_random_seed)
             .fit(X)
             .labels_
         )
     assert_array_equal(result_1, result_2)
-
-
-def test_kmeans_blas_limited_in_openmp_loop(monkeypatch):
-    """Check that BLAS is limited to 1 thread in the OpenMP loop of Lloyd.
-
-    Non-regression test: `limits="sequential_blas_under_openmp"` left BLAS unlimited
-    with threadpoolctl < 3.8 as soon as OpenBLAS was loaded.
-    """
-    blas_infos = [i for i in threadpool_info() if i["user_api"] == "blas"]
-    if not blas_infos:  # pragma: no cover
-        pytest.skip("No BLAS library detected by threadpoolctl.")
-    if any(
-        i["internal_api"] == "openblas" and i.get("threading_layer") == "openmp"
-        for i in blas_infos
-    ):
-        # It is already sequential when called from an OpenMP parallel region.
-        pytest.skip("BLAS is left unlimited on purpose with OpenBLAS-OpenMP.")
-
-    blas_n_threads = []
-    lloyd_iter_chunked_dense = _kmeans.lloyd_iter_chunked_dense
-
-    def spy_lloyd_iter(*args, **kwargs):
-        blas_n_threads.extend(
-            info["num_threads"]
-            for info in threadpool_info()
-            if info["user_api"] == "blas"
-        )
-        return lloyd_iter_chunked_dense(*args, **kwargs)
-
-    monkeypatch.setattr(_kmeans, "lloyd_iter_chunked_dense", spy_lloyd_iter)
-    X = np.random.RandomState(0).rand(100, 5)
-    KMeans(n_clusters=3, n_init=1, max_iter=2, random_state=0).fit(X)
-
-    assert blas_n_threads
-    assert set(blas_n_threads) == {1}
 
 
 def test_warning_elkan_1_cluster():
@@ -1058,7 +975,9 @@ def test_warning_elkan_1_cluster():
         KMeans(n_clusters=1, algorithm="elkan").fit(X)
 
 
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
+@pytest.mark.parametrize(
+    "array_constr", [np.array, sp.csr_matrix], ids=["dense", "sparse"]
+)
 @pytest.mark.parametrize("algo", ["lloyd", "elkan"])
 def test_k_means_1_iteration(array_constr, algo, global_random_seed):
     # check the results after a single iteration (E-step M-step E-step) by
@@ -1093,8 +1012,8 @@ def test_euclidean_distance(dtype, squared, global_random_seed):
     # Check that the _euclidean_(dense/sparse)_dense helpers produce correct
     # results
     rng = np.random.RandomState(global_random_seed)
-    a_sparse = _sparse_random_array(
-        (1, 100), density=0.5, format="csr", rng=rng, dtype=dtype
+    a_sparse = sp.random(
+        1, 100, density=0.5, format="csr", random_state=rng, dtype=dtype
     )
     a_dense = a_sparse.toarray().reshape(-1)
     b = rng.randn(100).astype(dtype, copy=False)
@@ -1118,8 +1037,8 @@ def test_euclidean_distance(dtype, squared, global_random_seed):
 def test_inertia(dtype, global_random_seed):
     # Check that the _inertia_(dense/sparse) helpers produce correct results.
     rng = np.random.RandomState(global_random_seed)
-    X_sparse = _sparse_random_array(
-        (100, 10), density=0.5, format="csr", rng=rng, dtype=dtype
+    X_sparse = sp.random(
+        100, 10, density=0.5, format="csr", random_state=rng, dtype=dtype
     )
     X_dense = X_sparse.toarray()
     sample_weight = rng.randn(100).astype(dtype, copy=False)
@@ -1155,6 +1074,24 @@ def test_inertia(dtype, global_random_seed):
     assert_allclose(inertia_dense, inertia_sparse, rtol=rtol)
     assert_allclose(inertia_dense, expected, rtol=rtol)
     assert_allclose(inertia_sparse, expected, rtol=rtol)
+
+
+# TODO(1.4): Remove
+@pytest.mark.parametrize("Klass, default_n_init", [(KMeans, 10), (MiniBatchKMeans, 3)])
+def test_change_n_init_future_warning(Klass, default_n_init):
+    est = Klass(n_init=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        est.fit(X)
+
+    default_n_init = 10 if Klass.__name__ == "KMeans" else 3
+    msg = (
+        f"The default value of `n_init` will change from {default_n_init} to 'auto'"
+        " in 1.4"
+    )
+    est = Klass()
+    with pytest.warns(FutureWarning, match=msg):
+        est.fit(X)
 
 
 @pytest.mark.parametrize("Klass, default_n_init", [(KMeans, 10), (MiniBatchKMeans, 3)])
@@ -1229,14 +1166,11 @@ def test_kmeans_plusplus_wrong_params(param, match):
         kmeans_plusplus(X, n_clusters, **param)
 
 
-@pytest.mark.parametrize(
-    "input_data",
-    [X] + X_as_any_csr,
-)
+@pytest.mark.parametrize("data", [X, X_csr])
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
-def test_kmeans_plusplus_output(input_data, dtype, global_random_seed):
+def test_kmeans_plusplus_output(data, dtype, global_random_seed):
     # Check for the correct number of seeds and all positive values
-    data = input_data.astype(dtype)
+    data = data.astype(dtype)
     centers, indices = kmeans_plusplus(
         data, n_clusters, random_state=global_random_seed
     )
@@ -1277,145 +1211,6 @@ def test_kmeans_plusplus_dataorder(global_random_seed):
     )
 
     assert_allclose(centers_c, centers_fortran)
-
-
-@pytest.mark.parametrize("csr_container", CSR_CONTAINERS)
-def test_kmeans_plusplus_dense_sparse(csr_container, global_random_seed):
-    # Check that dense and sparse inputs give the same centers. Use enough samples
-    # to have several chunks of samples and several threads (if available), and
-    # many zeros in X so that the sparse kernel skips most of the values.
-    rng = np.random.RandomState(global_random_seed)
-    X, _ = make_blobs(
-        n_samples=20_000, n_features=10, centers=20, random_state=global_random_seed
-    )
-    X[rng.uniform(size=X.shape) < 0.8] = 0
-    sample_weight = rng.uniform(size=20_000)
-
-    centers_dense, indices_dense = kmeans_plusplus(
-        X, 20, sample_weight=sample_weight, random_state=global_random_seed
-    )
-    centers_sparse, indices_sparse = kmeans_plusplus(
-        csr_container(X),
-        20,
-        sample_weight=sample_weight,
-        random_state=global_random_seed,
-    )
-
-    assert_array_equal(indices_dense, indices_sparse)
-    assert_allclose(centers_dense, centers_sparse)
-
-
-@pytest.mark.parametrize("array_constr", [np.asarray] + CSR_CONTAINERS)
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_kmeans_plusplus_far_from_origin(array_constr, dtype, global_random_seed):
-    # Check that a sample identical to a chosen center is never chosen again far
-    # from the origin, where ||x||² - 2 x.c + ||c||² is dominated by rounding
-    # errors for the distances between samples (in float32).
-    rng = np.random.RandomState(global_random_seed)
-    X = np.repeat(rng.uniform(size=(10, 2)) + 1e3, 50, axis=0).astype(dtype)
-
-    centers, _ = kmeans_plusplus(array_constr(X), 10, random_state=global_random_seed)
-
-    assert np.unique(centers, axis=0).shape[0] == 10
-
-
-@pytest.mark.parametrize("array_constr", [np.asarray] + CSR_CONTAINERS)
-@pytest.mark.parametrize("shape", [(30_000, 10), (600, 2_000)])
-def test_kmeans_plusplus_n_threads(array_constr, shape, global_random_seed):
-    # Check that k-means++ gives the same centers with 1 and 4 threads. The data
-    # is large enough to use several threads, with more chunks of samples than
-    # threads or the opposite.
-    X, _ = make_blobs(
-        n_samples=shape[0],
-        n_features=shape[1],
-        centers=10,
-        random_state=global_random_seed,
-    )
-    X = array_constr(X)
-
-    indices = []
-    for n_threads in [1, 4]:
-        with _get_threadpool_controller().limit(limits=n_threads, user_api="openmp"):
-            indices.append(kmeans_plusplus(X, 10, random_state=global_random_seed)[1])
-
-    assert_array_equal(indices[0], indices[1])
-
-
-@pytest.mark.parametrize("csr_container", CSR_CONTAINERS)
-def test_kmeans_plusplus_sparse_read_only(csr_container):
-    # Check that k-means++ accepts read-only sparse data.
-    X = csr_container(np.random.RandomState(0).uniform(size=(100, 5)))
-    for array in (X.data, X.indices, X.indptr):
-        array.setflags(write=False)
-
-    centers, _ = kmeans_plusplus(X, 3, random_state=0)
-
-    assert centers.shape == (3, 5)
-
-
-@pytest.mark.parametrize("csr_container", CSR_CONTAINERS)
-def test_kmeans_plusplus_sparse_int64_indices(csr_container):
-    # Check that sparse data with 64-bit indices is rejected, as in KMeans.
-    X = csr_container(np.random.RandomState(0).uniform(size=(100, 5)))
-    X.indices = X.indices.astype(np.int64)
-    X.indptr = X.indptr.astype(np.int64)
-
-    with pytest.raises(ValueError, match="32-bit integer indices"):
-        kmeans_plusplus(X, 3, random_state=0)
-
-
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_kmeans_plusplus_sample_candidates(global_random_seed, dtype):
-    # Check the sampling of the k-means++ candidates, done per chunk of samples,
-    # against a search in the cumulative sum of the potential over all samples.
-    rng = np.random.RandomState(global_random_seed)
-    n_samples, n_candidates = 1000, 50
-    closest_dist_sq = rng.uniform(size=n_samples).astype(dtype)
-    closest_dist_sq[rng.uniform(size=n_samples) < 0.3] = 0
-    sample_weight = rng.uniform(size=n_samples).astype(dtype)
-    sample_potentials = (sample_weight * closest_dist_sq).astype(np.float64)
-    chunk_potentials = np.add.reduceat(
-        sample_potentials, np.arange(0, n_samples, CHUNK_SIZE)
-    )
-
-    candidate_indices = np.empty(n_candidates, dtype=np.intp)
-    _kmeans_plusplus_sample_candidates(
-        np.random.RandomState(global_random_seed),
-        chunk_potentials,
-        closest_dist_sq,
-        sample_weight,
-        candidate_indices,
-    )
-
-    random_values = np.random.RandomState(global_random_seed).uniform(size=n_candidates)
-    potential_cumsum = np.cumsum(sample_potentials)
-    expected = np.searchsorted(potential_cumsum, random_values * potential_cumsum[-1])
-    assert_array_equal(candidate_indices, expected)
-    assert np.all(closest_dist_sq[candidate_indices] > 0)
-
-
-def test_kmeans_plusplus_sample_candidates_rounding():
-    # Check that the sampling of the k-means++ candidates never picks a sample with
-    # a zero potential, when the random value is 0 or larger than the cumulative
-    # potential of the samples of the chunk because of rounding errors.
-    closest_dist_sq = np.ones(CHUNK_SIZE)
-    closest_dist_sq[:3] = 0
-    closest_dist_sq[-3:] = 0
-    sample_weight = np.ones(CHUNK_SIZE)
-    chunk_potentials = np.array([closest_dist_sq.sum() * (1 + 1e-12)])
-    random_state = Mock()
-    random_state.uniform.return_value = np.array([0, 1 - 1e-15])
-
-    candidate_indices = np.empty(2, dtype=np.intp)
-    _kmeans_plusplus_sample_candidates(
-        random_state,
-        chunk_potentials,
-        closest_dist_sq,
-        sample_weight,
-        candidate_indices,
-    )
-
-    assert_array_equal(candidate_indices, [3, CHUNK_SIZE - 4])
 
 
 def test_is_same_clustering():
@@ -1464,15 +1259,15 @@ def test_feature_names_out(Klass, method):
     assert_array_equal([f"{class_name}{i}" for i in range(n_clusters)], names_out)
 
 
-@pytest.mark.parametrize("csr_container", CSR_CONTAINERS + [None])
-def test_predict_does_not_change_cluster_centers(csr_container):
+@pytest.mark.parametrize("is_sparse", [True, False])
+def test_predict_does_not_change_cluster_centers(is_sparse):
     """Check that predict does not change cluster centers.
 
     Non-regression test for gh-24253.
     """
     X, _ = make_blobs(n_samples=200, n_features=10, centers=10, random_state=0)
-    if csr_container is not None:
-        X = csr_container(X)
+    if is_sparse:
+        X = sp.csr_matrix(X)
 
     kmeans = KMeans()
     y_pred1 = kmeans.fit_predict(X)
@@ -1546,21 +1341,3 @@ def test_sample_weight_zero(init, global_random_seed):
     # (i.e. be at a distance=0 from it)
     d = euclidean_distances(X[::2], clusters_weighted)
     assert not np.any(np.isclose(d, 0))
-
-
-@pytest.mark.parametrize("array_constr", data_containers, ids=data_containers_ids)
-@pytest.mark.parametrize("algorithm", ["lloyd", "elkan"])
-def test_relocating_with_duplicates(algorithm, array_constr):
-    """Check that kmeans stops when there are more centers than non-duplicate samples
-
-    Non-regression test for issue:
-    https://github.com/scikit-learn/scikit-learn/issues/28055
-    """
-    X = np.array([[0, 0], [1, 1], [1, 1], [1, 0], [0, 1]])
-    km = KMeans(n_clusters=5, init=X, algorithm=algorithm)
-
-    msg = r"Number of distinct clusters \(4\) found smaller than n_clusters \(5\)"
-    with pytest.warns(ConvergenceWarning, match=msg):
-        km.fit(array_constr(X))
-
-    assert km.n_iter_ == 1

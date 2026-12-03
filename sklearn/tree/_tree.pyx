@@ -1,17 +1,27 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Gilles Louppe <g.louppe@gmail.com>
+#          Peter Prettenhofer <peter.prettenhofer@gmail.com>
+#          Brian Holt <bdholt1@gmail.com>
+#          Noel Dawe <noel@dawe.me>
+#          Satrajit Gosh <satrajit.ghosh@gmail.com>
+#          Lars Buitinck
+#          Arnaud Joly <arnaud.v.joly@gmail.com>
+#          Joel Nothman <joel.nothman@gmail.com>
+#          Fares Hedayati <fares.hedayati@gmail.com>
+#          Jacob Schreiber <jmschreiber91@gmail.com>
+#          Nelson Liu <nelson@nelsonliu.me>
+#
+# License: BSD 3 clause
 
 from cpython cimport Py_INCREF, PyObject, PyTypeObject
 
-from libc.math cimport INFINITY
 from libc.stdlib cimport free
 from libc.string cimport memcpy
 from libc.string cimport memset
 from libc.stdint cimport INTPTR_MAX
+from libc.math cimport isnan
 from libcpp.vector cimport vector
 from libcpp.algorithm cimport pop_heap
 from libcpp.algorithm cimport push_heap
-from libcpp.stack cimport stack
 from libcpp cimport bool
 
 import struct
@@ -21,14 +31,11 @@ cimport numpy as cnp
 cnp.import_array()
 
 from scipy.sparse import issparse
-from scipy.sparse import csr_array
+from scipy.sparse import csr_matrix
+from scipy.sparse import isspmatrix_csr
 
-from sklearn.utils import _align_api_if_sparse
-from sklearn.utils._bitset cimport N_BITSETS, BITSET_DTYPE_C, BITSET_LENGTH
-
-from sklearn.tree._utils cimport goes_left, SPLIT_LEAF
-from sklearn.tree._utils cimport safe_realloc
-from sklearn.tree._utils cimport sizet_ptr_to_ndarray
+from ._utils cimport safe_realloc
+from ._utils cimport sizet_ptr_to_ndarray
 
 cdef extern from "numpy/arrayobject.h":
     object PyArray_NewFromDescr(PyTypeObject* subtype, cnp.dtype descr,
@@ -37,54 +44,42 @@ cdef extern from "numpy/arrayobject.h":
                                 void* data, int flags, object obj)
     int PyArray_SetBaseObject(cnp.ndarray arr, PyObject* obj)
 
+cdef extern from "<stack>" namespace "std" nogil:
+    cdef cppclass stack[T]:
+        ctypedef T value_type
+        stack() except +
+        bint empty()
+        void pop()
+        void push(T&) except +  # Raise c++ exception for bad_alloc -> MemoryError
+        T& top()
+
 # =============================================================================
 # Types and constants
 # =============================================================================
 
-cdef float64_t EPSILON = np.finfo('double').eps
+from numpy import float32 as DTYPE
+from numpy import float64 as DOUBLE
+
+cdef double INFINITY = np.inf
+cdef double EPSILON = np.finfo('double').eps
 
 # Some handy constants (BestFirstTreeBuilder)
-cdef bint IS_FIRST = 1
-cdef bint IS_NOT_FIRST = 0
-cdef bint IS_LEFT = 1
-cdef bint IS_NOT_LEFT = 0
+cdef int IS_FIRST = 1
+cdef int IS_NOT_FIRST = 0
+cdef int IS_LEFT = 1
+cdef int IS_NOT_LEFT = 0
 
 TREE_LEAF = -1
 TREE_UNDEFINED = -2
-cdef intp_t _TREE_LEAF = TREE_LEAF
-cdef intp_t _TREE_UNDEFINED = TREE_UNDEFINED
+cdef SIZE_t _TREE_LEAF = TREE_LEAF
+cdef SIZE_t _TREE_UNDEFINED = TREE_UNDEFINED
 
-MAX_NUM_CATEGORIES_PY = N_BITSETS
-
-# Note this old but simple method for getting the numpy dtype of Node:
+# Build the corresponding numpy dtype for Node.
 # This works by casting `dummy` to an array of Node of length 1, which numpy
 # can construct a `dtype`-object for. See https://stackoverflow.com/q/62448946
 # for a more detailed explanation.
-# cdef Node dummy
-# NODE_DTYPE = np.asarray(<Node[:1]>(&dummy)).dtype
-#
-# Instead, we explicitly construct NODE_DTYPE, which mirrors the flattened Node struct
-# in _utils.pxd. It has to be "aligned" because the C struct is packed.
-# In parenthesis, we give the memory offsets on 64-bit platforms. In total size
-# is 96 bytes because numpy pads it to to match sizeof(Node).
-NODE_DTYPE = np.dtype([
-    ('left_child',              np.intp),            # 8 bytes  (offset 0)
-    ('right_child',             np.intp),            # 8 bytes  (offset 8)
-    ('feature',                 np.intp),            # 8 bytes  (offset 16)
-    ('threshold',               np.float64),         # 8 bytes  (offset 24)
-    ('left_cat_bitset',         (np.uint32, BITSET_LENGTH)),  # 32 bytes (offset 32)
-    ('impurity',                np.float64),         # 8 bytes  (offset 64)
-    ('n_node_samples',          np.intp),            # 8 bytes  (offset 72)
-    ('weighted_n_node_samples', np.float64),         # 8 bytes  (offset 80)
-    ('missing_go_to_left',      np.uint8),           # 1 byte   (offset 88)
-    ('split_kind',              np.int8),            # 1 byte  (offset 89)
-], align=True)
-
-cdef inline void _init_parent_record(ParentInfo* record) noexcept nogil:
-    record.n_constant_features = 0
-    record.impurity = INFINITY
-    record.lower_bound = -INFINITY
-    record.upper_bound = INFINITY
+cdef Node dummy
+NODE_DTYPE = np.asarray(<Node[:1]>(&dummy)).dtype
 
 # =============================================================================
 # TreeBuilder
@@ -97,9 +92,9 @@ cdef class TreeBuilder:
         self,
         Tree tree,
         object X,
-        const float64_t[:, ::1] y,
-        const float64_t[:] sample_weight=None,
-        const uint8_t[::1] missing_values_in_feature_mask=None,
+        const DOUBLE_t[:, ::1] y,
+        const DOUBLE_t[:] sample_weight=None,
+        const unsigned char[::1] feature_has_missing=None,
     ):
         """Build a decision tree from the training set (X, y)."""
         pass
@@ -107,49 +102,59 @@ cdef class TreeBuilder:
     cdef inline _check_input(
         self,
         object X,
-        const float64_t[:, ::1] y,
-        const float64_t[:] sample_weight,
+        const DOUBLE_t[:, ::1] y,
+        const DOUBLE_t[:] sample_weight,
     ):
         """Check input dtype, layout and format"""
         if issparse(X):
             X = X.tocsc()
             X.sort_indices()
 
-            if X.data.dtype != np.float32:
-                X.data = np.ascontiguousarray(X.data, dtype=np.float32)
+            if X.data.dtype != DTYPE:
+                X.data = np.ascontiguousarray(X.data, dtype=DTYPE)
 
             if X.indices.dtype != np.int32 or X.indptr.dtype != np.int32:
                 raise ValueError("No support for np.int64 index based "
                                  "sparse matrices")
 
-        elif X.dtype != np.float32:
+        elif X.dtype != DTYPE:
             # since we have to copy we will make it fortran for efficiency
-            X = np.asfortranarray(X, dtype=np.float32)
+            X = np.asfortranarray(X, dtype=DTYPE)
 
-        if sample_weight is not None and not sample_weight.base.flags.contiguous:
-            sample_weight = np.asarray(sample_weight, dtype=np.float64, order="C")
+        # TODO: This check for y seems to be redundant, as it is also
+        #  present in the BaseDecisionTree's fit method, and therefore
+        #  can be removed.
+        if y.base.dtype != DOUBLE or not y.base.flags.contiguous:
+            y = np.ascontiguousarray(y, dtype=DOUBLE)
+
+        if (
+            sample_weight is not None and
+            (
+                sample_weight.base.dtype != DOUBLE or
+                not sample_weight.base.flags.contiguous
+            )
+        ):
+            sample_weight = np.asarray(sample_weight, dtype=DOUBLE, order="C")
 
         return X, y, sample_weight
 
 # Depth first builder ---------------------------------------------------------
 # A record on the stack for depth-first tree growing
 cdef struct StackRecord:
-    intp_t start
-    intp_t end
-    intp_t depth
-    intp_t parent
+    SIZE_t start
+    SIZE_t end
+    SIZE_t depth
+    SIZE_t parent
     bint is_left
-    float64_t impurity
-    intp_t n_constant_features
-    float64_t lower_bound
-    float64_t upper_bound
+    double impurity
+    SIZE_t n_constant_features
 
 cdef class DepthFirstTreeBuilder(TreeBuilder):
     """Build a decision tree in depth-first fashion."""
 
-    def __cinit__(self, Splitter splitter, intp_t min_samples_split,
-                  intp_t min_samples_leaf, float64_t min_weight_leaf,
-                  intp_t max_depth, float64_t min_impurity_decrease):
+    def __cinit__(self, Splitter splitter, SIZE_t min_samples_split,
+                  SIZE_t min_samples_leaf, double min_weight_leaf,
+                  SIZE_t max_depth, double min_impurity_decrease):
         self.splitter = splitter
         self.min_samples_split = min_samples_split
         self.min_samples_leaf = min_samples_leaf
@@ -161,9 +166,9 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
         self,
         Tree tree,
         object X,
-        const float64_t[:, ::1] y,
-        const float64_t[:] sample_weight=None,
-        const uint8_t[::1] missing_values_in_feature_mask=None
+        const DOUBLE_t[:, ::1] y,
+        const DOUBLE_t[:] sample_weight=None,
+        const unsigned char[::1] feature_has_missing=None,
     ):
         """Build a decision tree from the training set (X, y)."""
 
@@ -171,10 +176,10 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
         X, y, sample_weight = self._check_input(X, y, sample_weight)
 
         # Initial capacity
-        cdef intp_t init_capacity
+        cdef int init_capacity
 
         if tree.max_depth <= 10:
-            init_capacity = <intp_t> (2 ** (tree.max_depth + 1)) - 1
+            init_capacity = <int> (2 ** (tree.max_depth + 1)) - 1
         else:
             init_capacity = 2047
 
@@ -182,44 +187,34 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
 
         # Parameters
         cdef Splitter splitter = self.splitter
-        cdef intp_t max_depth = self.max_depth
-        cdef intp_t min_samples_leaf = self.min_samples_leaf
-        cdef float64_t min_weight_leaf = self.min_weight_leaf
-        cdef intp_t min_samples_split = self.min_samples_split
-        cdef float64_t min_impurity_decrease = self.min_impurity_decrease
-        cdef cnp.ndarray n_categories_arr = sizet_ptr_to_ndarray(
-            tree.n_categories, tree.n_features
-        )
-        cdef const intp_t[::1] n_categories = n_categories_arr
+        cdef SIZE_t max_depth = self.max_depth
+        cdef SIZE_t min_samples_leaf = self.min_samples_leaf
+        cdef double min_weight_leaf = self.min_weight_leaf
+        cdef SIZE_t min_samples_split = self.min_samples_split
+        cdef double min_impurity_decrease = self.min_impurity_decrease
 
         # Recursive partition (without actual recursion)
-        splitter.init(X, y, sample_weight, missing_values_in_feature_mask, n_categories)
+        splitter.init(X, y, sample_weight, feature_has_missing)
 
-        cdef intp_t start
-        cdef intp_t end
-        cdef intp_t depth
-        cdef intp_t parent
+        cdef SIZE_t start
+        cdef SIZE_t end
+        cdef SIZE_t depth
+        cdef SIZE_t parent
         cdef bint is_left
-        cdef intp_t n_node_samples = splitter.n_samples
-        cdef float64_t weighted_n_node_samples
+        cdef SIZE_t n_node_samples = splitter.n_samples
+        cdef double weighted_n_node_samples
         cdef SplitRecord split
-        cdef intp_t node_id
+        cdef SIZE_t node_id
 
-        cdef float64_t middle_value
-        cdef float64_t left_child_min
-        cdef float64_t left_child_max
-        cdef float64_t right_child_min
-        cdef float64_t right_child_max
+        cdef double impurity = INFINITY
+        cdef SIZE_t n_constant_features
         cdef bint is_leaf
         cdef bint first = 1
-        cdef intp_t max_depth_seen = -1
+        cdef SIZE_t max_depth_seen = -1
         cdef int rc = 0
 
         cdef stack[StackRecord] builder_stack
         cdef StackRecord stack_record
-
-        cdef ParentInfo parent_record
-        _init_parent_record(&parent_record)
 
         with nogil:
             # push root node onto stack
@@ -230,10 +225,7 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                 "parent": _TREE_UNDEFINED,
                 "is_left": 0,
                 "impurity": INFINITY,
-                "n_constant_features": 0,
-                "lower_bound": -INFINITY,
-                "upper_bound": INFINITY,
-            })
+                "n_constant_features": 0})
 
             while not builder_stack.empty():
                 stack_record = builder_stack.top()
@@ -244,10 +236,8 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                 depth = stack_record.depth
                 parent = stack_record.parent
                 is_left = stack_record.is_left
-                parent_record.impurity = stack_record.impurity
-                parent_record.n_constant_features = stack_record.n_constant_features
-                parent_record.lower_bound = stack_record.lower_bound
-                parent_record.upper_bound = stack_record.upper_bound
+                impurity = stack_record.impurity
+                n_constant_features = stack_record.n_constant_features
 
                 n_node_samples = end - start
                 splitter.node_reset(start, end, &weighted_n_node_samples)
@@ -258,17 +248,14 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                            weighted_n_node_samples < 2 * min_weight_leaf)
 
                 if first:
-                    parent_record.impurity = splitter.node_impurity()
+                    impurity = splitter.node_impurity()
                     first = 0
 
                 # impurity == 0 with tolerance due to rounding errors
-                is_leaf = is_leaf or parent_record.impurity <= EPSILON
+                is_leaf = is_leaf or impurity <= EPSILON
 
                 if not is_leaf:
-                    splitter.node_split(
-                        &parent_record,
-                        &split,
-                    )
+                    splitter.node_split(impurity, &split, &n_constant_features)
                     # If EPSILON=0 in the below comparison, float precision
                     # issues stop splitting, producing trees that are
                     # dissimilar to v0.18
@@ -277,10 +264,8 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                                 min_impurity_decrease))
 
                 node_id = tree._add_node(parent, is_left, is_leaf, split.feature,
-                                         split.threshold, split.left_cat_bitset,
-                                         split.split_kind,
-                                         parent_record.impurity,
-                                         n_node_samples, weighted_n_node_samples,
+                                         split.threshold, impurity, n_node_samples,
+                                         weighted_n_node_samples,
                                          split.missing_go_to_left)
 
                 if node_id == INTPTR_MAX:
@@ -290,42 +275,8 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                 # Store value for all nodes, to facilitate tree/model
                 # inspection and interpretation
                 splitter.node_value(tree.value + node_id * tree.value_stride)
-                if splitter.with_monotonic_cst:
-                    splitter.clip_node_value(tree.value + node_id * tree.value_stride, parent_record.lower_bound, parent_record.upper_bound)
 
                 if not is_leaf:
-                    if (
-                        not splitter.with_monotonic_cst or
-                        splitter.monotonic_cst[split.feature] == 0
-                    ):
-                        # Split on a feature with no monotonicity constraint
-
-                        # Current bounds must always be propagated to both children.
-                        # If a monotonic constraint is active, bounds are used in
-                        # node value clipping.
-                        left_child_min = right_child_min = parent_record.lower_bound
-                        left_child_max = right_child_max = parent_record.upper_bound
-                    elif splitter.monotonic_cst[split.feature] == 1:
-                        # Split on a feature with monotonic increase constraint
-                        left_child_min = parent_record.lower_bound
-                        right_child_max = parent_record.upper_bound
-
-                        # Lower bound for right child and upper bound for left child
-                        # are set to the same value.
-                        middle_value = splitter.criterion.middle_value()
-                        right_child_min = middle_value
-                        left_child_max = middle_value
-                    else:  # i.e. splitter.monotonic_cst[split.feature] == -1
-                        # Split on a feature with monotonic decrease constraint
-                        right_child_min = parent_record.lower_bound
-                        left_child_max = parent_record.upper_bound
-
-                        # Lower bound for left child and upper bound for right child
-                        # are set to the same value.
-                        middle_value = splitter.criterion.middle_value()
-                        left_child_min = middle_value
-                        right_child_max = middle_value
-
                     # Push right child on stack
                     builder_stack.push({
                         "start": split.pos,
@@ -334,10 +285,7 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                         "parent": node_id,
                         "is_left": 0,
                         "impurity": split.impurity_right,
-                        "n_constant_features": parent_record.n_constant_features,
-                        "lower_bound": right_child_min,
-                        "upper_bound": right_child_max,
-                    })
+                        "n_constant_features": n_constant_features})
 
                     # Push left child on stack
                     builder_stack.push({
@@ -347,10 +295,7 @@ cdef class DepthFirstTreeBuilder(TreeBuilder):
                         "parent": node_id,
                         "is_left": 1,
                         "impurity": split.impurity_left,
-                        "n_constant_features": parent_record.n_constant_features,
-                        "lower_bound": left_child_min,
-                        "upper_bound": left_child_max,
-                    })
+                        "n_constant_features": n_constant_features})
 
                 if depth > max_depth_seen:
                     max_depth_seen = depth
@@ -369,19 +314,16 @@ cdef struct FrontierRecord:
     # Record of information of a Node, the frontier for a split. Those records are
     # maintained in a heap to access the Node with the best improvement in impurity,
     # allowing growing trees greedily on this improvement.
-    intp_t node_id
-    intp_t start
-    intp_t end
-    intp_t pos
-    intp_t depth
+    SIZE_t node_id
+    SIZE_t start
+    SIZE_t end
+    SIZE_t pos
+    SIZE_t depth
     bint is_leaf
-    float64_t impurity
-    float64_t impurity_left
-    float64_t impurity_right
-    float64_t improvement
-    float64_t lower_bound
-    float64_t upper_bound
-    float64_t middle_value
+    double impurity
+    double impurity_left
+    double impurity_right
+    double improvement
 
 cdef inline bool _compare_records(
     const FrontierRecord& left,
@@ -404,12 +346,12 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
     The best node to expand is given by the node at the frontier that has the
     highest impurity improvement.
     """
-    cdef intp_t max_leaf_nodes
+    cdef SIZE_t max_leaf_nodes
 
-    def __cinit__(self, Splitter splitter, intp_t min_samples_split,
-                  intp_t min_samples_leaf,  min_weight_leaf,
-                  intp_t max_depth, intp_t max_leaf_nodes,
-                  float64_t min_impurity_decrease):
+    def __cinit__(self, Splitter splitter, SIZE_t min_samples_split,
+                  SIZE_t min_samples_leaf,  min_weight_leaf,
+                  SIZE_t max_depth, SIZE_t max_leaf_nodes,
+                  double min_impurity_decrease):
         self.splitter = splitter
         self.min_samples_split = min_samples_split
         self.min_samples_leaf = min_samples_leaf
@@ -422,9 +364,9 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
         self,
         Tree tree,
         object X,
-        const float64_t[:, ::1] y,
-        const float64_t[:] sample_weight=None,
-        const uint8_t[::1] missing_values_in_feature_mask=None
+        const DOUBLE_t[:, ::1] y,
+        const DOUBLE_t[:] sample_weight=None,
+        const unsigned char[::1] feature_has_missing=None,
     ):
         """Build a decision tree from the training set (X, y)."""
 
@@ -433,52 +375,32 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
 
         # Parameters
         cdef Splitter splitter = self.splitter
-        cdef intp_t max_leaf_nodes = self.max_leaf_nodes
-        cdef cnp.ndarray n_categories_arr = sizet_ptr_to_ndarray(
-            tree.n_categories, tree.n_features
-        )
-        cdef const intp_t[::1] n_categories = n_categories_arr
+        cdef SIZE_t max_leaf_nodes = self.max_leaf_nodes
 
         # Recursive partition (without actual recursion)
-        splitter.init(X, y, sample_weight, missing_values_in_feature_mask, n_categories)
+        splitter.init(X, y, sample_weight, feature_has_missing)
 
         cdef vector[FrontierRecord] frontier
         cdef FrontierRecord record
         cdef FrontierRecord split_node_left
         cdef FrontierRecord split_node_right
-        cdef float64_t left_child_min
-        cdef float64_t left_child_max
-        cdef float64_t right_child_min
-        cdef float64_t right_child_max
 
-        cdef intp_t n_node_samples = splitter.n_samples
-        cdef intp_t max_split_nodes = max_leaf_nodes - 1
+        cdef SIZE_t n_node_samples = splitter.n_samples
+        cdef SIZE_t max_split_nodes = max_leaf_nodes - 1
         cdef bint is_leaf
-        cdef intp_t max_depth_seen = -1
+        cdef SIZE_t max_depth_seen = -1
         cdef int rc = 0
         cdef Node* node
 
-        cdef ParentInfo parent_record
-        _init_parent_record(&parent_record)
-
         # Initial capacity
-        cdef intp_t init_capacity = max_split_nodes + max_leaf_nodes
+        cdef SIZE_t init_capacity = max_split_nodes + max_leaf_nodes
         tree._resize(init_capacity)
 
         with nogil:
             # add root to frontier
-            rc = self._add_split_node(
-                splitter=splitter,
-                tree=tree,
-                start=0,
-                end=n_node_samples,
-                is_first=IS_FIRST,
-                is_left=IS_LEFT,
-                parent=NULL,
-                depth=0,
-                parent_record=&parent_record,
-                res=&split_node_left,
-            )
+            rc = self._add_split_node(splitter, tree, 0, n_node_samples,
+                                      INFINITY, IS_FIRST, IS_LEFT, NULL, 0,
+                                      &split_node_left)
             if rc >= 0:
                 _add_to_frontier(split_node_left, frontier)
 
@@ -500,55 +422,16 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
                 else:
                     # Node is expandable
 
-                    if (
-                        not splitter.with_monotonic_cst or
-                        splitter.monotonic_cst[node.feature] == 0
-                    ):
-                        # Split on a feature with no monotonicity constraint
-
-                        # Current bounds must always be propagated to both children.
-                        # If a monotonic constraint is active, bounds are used in
-                        # node value clipping.
-                        left_child_min = right_child_min = record.lower_bound
-                        left_child_max = right_child_max = record.upper_bound
-                    elif splitter.monotonic_cst[node.feature] == 1:
-                        # Split on a feature with monotonic increase constraint
-                        left_child_min = record.lower_bound
-                        right_child_max = record.upper_bound
-
-                        # Lower bound for right child and upper bound for left child
-                        # are set to the same value.
-                        right_child_min = record.middle_value
-                        left_child_max = record.middle_value
-                    else:  # i.e. splitter.monotonic_cst[split.feature] == -1
-                        # Split on a feature with monotonic decrease constraint
-                        right_child_min = record.lower_bound
-                        left_child_max = record.upper_bound
-
-                        # Lower bound for left child and upper bound for right child
-                        # are set to the same value.
-                        left_child_min = record.middle_value
-                        right_child_max = record.middle_value
-
                     # Decrement number of split nodes available
                     max_split_nodes -= 1
 
                     # Compute left split node
-                    parent_record.lower_bound = left_child_min
-                    parent_record.upper_bound = left_child_max
-                    parent_record.impurity = record.impurity_left
-                    rc = self._add_split_node(
-                        splitter=splitter,
-                        tree=tree,
-                        start=record.start,
-                        end=record.pos,
-                        is_first=IS_NOT_FIRST,
-                        is_left=IS_LEFT,
-                        parent=node,
-                        depth=record.depth + 1,
-                        parent_record=&parent_record,
-                        res=&split_node_left,
-                    )
+                    rc = self._add_split_node(splitter, tree,
+                                              record.start, record.pos,
+                                              record.impurity_left,
+                                              IS_NOT_FIRST, IS_LEFT, node,
+                                              record.depth + 1,
+                                              &split_node_left)
                     if rc == -1:
                         break
 
@@ -556,21 +439,12 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
                     node = &tree.nodes[record.node_id]
 
                     # Compute right split node
-                    parent_record.lower_bound = right_child_min
-                    parent_record.upper_bound = right_child_max
-                    parent_record.impurity = record.impurity_right
-                    rc = self._add_split_node(
-                        splitter=splitter,
-                        tree=tree,
-                        start=record.pos,
-                        end=record.end,
-                        is_first=IS_NOT_FIRST,
-                        is_left=IS_NOT_LEFT,
-                        parent=node,
-                        depth=record.depth + 1,
-                        parent_record=&parent_record,
-                        res=&split_node_right,
-                    )
+                    rc = self._add_split_node(splitter, tree, record.pos,
+                                              record.end,
+                                              record.impurity_right,
+                                              IS_NOT_FIRST, IS_NOT_LEFT, node,
+                                              record.depth + 1,
+                                              &split_node_right)
                     if rc == -1:
                         break
 
@@ -590,48 +464,35 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
         if rc == -1:
             raise MemoryError()
 
-    cdef inline int _add_split_node(
-        self,
-        Splitter splitter,
-        Tree tree,
-        intp_t start,
-        intp_t end,
-        bint is_first,
-        bint is_left,
-        Node* parent,
-        intp_t depth,
-        ParentInfo* parent_record,
-        FrontierRecord* res
-    ) except -1 nogil:
+    cdef inline int _add_split_node(self, Splitter splitter, Tree tree,
+                                    SIZE_t start, SIZE_t end, double impurity,
+                                    bint is_first, bint is_left, Node* parent,
+                                    SIZE_t depth,
+                                    FrontierRecord* res) except -1 nogil:
         """Adds node w/ partition ``[start, end)`` to the frontier. """
         cdef SplitRecord split
-        cdef intp_t node_id
-        cdef intp_t n_node_samples
-        cdef float64_t min_impurity_decrease = self.min_impurity_decrease
-        cdef float64_t weighted_n_node_samples
+        cdef SIZE_t node_id
+        cdef SIZE_t n_node_samples
+        cdef SIZE_t n_constant_features = 0
+        cdef double min_impurity_decrease = self.min_impurity_decrease
+        cdef double weighted_n_node_samples
         cdef bint is_leaf
 
         splitter.node_reset(start, end, &weighted_n_node_samples)
 
-        # reset n_constant_features for this specific split before beginning split search
-        parent_record.n_constant_features = 0
-
         if is_first:
-            parent_record.impurity = splitter.node_impurity()
+            impurity = splitter.node_impurity()
 
         n_node_samples = end - start
         is_leaf = (depth >= self.max_depth or
                    n_node_samples < self.min_samples_split or
                    n_node_samples < 2 * self.min_samples_leaf or
                    weighted_n_node_samples < 2 * self.min_weight_leaf or
-                   parent_record.impurity <= EPSILON  # impurity == 0 with tolerance
+                   impurity <= EPSILON  # impurity == 0 with tolerance
                    )
 
         if not is_leaf:
-            splitter.node_split(
-                parent_record,
-                &split,
-            )
+            splitter.node_split(impurity, &split, &n_constant_features)
             # If EPSILON=0 in the below comparison, float precision issues stop
             # splitting early, producing trees that are dissimilar to v0.18
             is_leaf = (is_leaf or split.pos >= end or
@@ -641,29 +502,20 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
                                  if parent != NULL
                                  else _TREE_UNDEFINED,
                                  is_left, is_leaf,
-                                 split.feature,
-                                 split.threshold,
-                                 split.left_cat_bitset,
-                                 split.split_kind,
-                                 parent_record.impurity,
-                                 n_node_samples, weighted_n_node_samples,
+                                 split.feature, split.threshold, impurity, n_node_samples,
+                                 weighted_n_node_samples,
                                  split.missing_go_to_left)
         if node_id == INTPTR_MAX:
             return -1
 
-        # compute values also for split nodes (might become leaves later).
+        # compute values also for split nodes (might become leafs later).
         splitter.node_value(tree.value + node_id * tree.value_stride)
-        if splitter.with_monotonic_cst:
-            splitter.clip_node_value(tree.value + node_id * tree.value_stride, parent_record.lower_bound, parent_record.upper_bound)
 
         res.node_id = node_id
         res.start = start
         res.end = end
         res.depth = depth
-        res.impurity = parent_record.impurity
-        res.lower_bound = parent_record.lower_bound
-        res.upper_bound = parent_record.upper_bound
-        res.middle_value = splitter.criterion.middle_value()
+        res.impurity = impurity
 
         if not is_leaf:
             # is split node
@@ -678,8 +530,8 @@ cdef class BestFirstTreeBuilder(TreeBuilder):
             res.pos = end
             res.is_leaf = 1
             res.improvement = 0.0
-            res.impurity_left = parent_record.impurity
-            res.impurity_right = parent_record.impurity
+            res.impurity_left = impurity
+            res.impurity_right = impurity
 
         return 0
 
@@ -700,58 +552,47 @@ cdef class Tree:
 
     Attributes
     ----------
-    node_count : intp_t
+    node_count : int
         The number of nodes (internal nodes + leaves) in the tree.
 
-    capacity : intp_t
+    capacity : int
         The current capacity (i.e., size) of the arrays, which is at least as
         great as `node_count`.
 
-    max_depth : intp_t
+    max_depth : int
         The depth of the tree, i.e. the maximum depth of its leaves.
 
-    children_left : array of intp_t, shape [node_count]
+    children_left : array of int, shape [node_count]
         children_left[i] holds the node id of the left child of node i.
         For leaves, children_left[i] == TREE_LEAF. Otherwise,
         children_left[i] > i. This child handles the case where
         X[:, feature[i]] <= threshold[i].
 
-    children_right : array of intp_t, shape [node_count]
+    children_right : array of int, shape [node_count]
         children_right[i] holds the node id of the right child of node i.
         For leaves, children_right[i] == TREE_LEAF. Otherwise,
         children_right[i] > i. This child handles the case where
         X[:, feature[i]] > threshold[i].
 
-    n_leaves : intp_t
-        Number of leaves in the tree.
-
-    feature : array of intp_t, shape [node_count]
+    feature : array of int, shape [node_count]
         feature[i] holds the feature to split on, for the internal node i.
 
-    threshold : array of float64_t, shape [node_count]
-        threshold[i] holds the threshold for the numeric internal node i.
+    threshold : array of double, shape [node_count]
+        threshold[i] holds the threshold for the internal node i.
 
-    split_kind : array of int8, shape [node_count]
-        Indicates whether the split is numeric, categorical bitset, or
-        categorical hash.
-
-    value : array of float64_t, shape [node_count, n_outputs, max_n_classes]
+    value : array of double, shape [node_count, n_outputs, max_n_classes]
         Contains the constant prediction value of each node.
 
-    impurity : array of float64_t, shape [node_count]
+    impurity : array of double, shape [node_count]
         impurity[i] holds the impurity (i.e., the value of the splitting
         criterion) at node i.
 
-    n_node_samples : array of intp_t, shape [node_count]
+    n_node_samples : array of int, shape [node_count]
         n_node_samples[i] holds the number of training samples reaching node i.
 
-    weighted_n_node_samples : array of float64_t, shape [node_count]
+    weighted_n_node_samples : array of double, shape [node_count]
         weighted_n_node_samples[i] holds the weighted number of training samples
         reaching node i.
-
-    missing_go_to_left : array of bool, shape [node_count]
-        missing_go_to_left[i] holds a bool indicating whether or not there were
-        missing values at node i.
     """
     # Wrap for outside world.
     # WARNING: these reference the current `nodes` and `value` buffers, which
@@ -800,27 +641,14 @@ cdef class Tree:
         return self._get_node_ndarray()['missing_go_to_left'][:self.node_count]
 
     @property
-    def split_kind(self):
-        return self._get_node_ndarray()['split_kind'][:self.node_count]
-
-    @property
     def value(self):
         return self._get_value_ndarray()[:self.node_count]
 
-    @property
-    def _n_categories(self):
-        return sizet_ptr_to_ndarray(self.n_categories, self.n_features)
-
-    # TODO: Convert to public property
-    @property
-    def _left_cat_bitset(self):
-        return self._get_node_ndarray()['left_cat_bitset'][:self.node_count]
-
     # TODO: Convert n_classes to cython.integral memory view once
     #  https://github.com/cython/cython/issues/5243 is fixed
-    def __cinit__(self, intp_t n_features, cnp.ndarray n_classes, intp_t n_outputs, cnp.ndarray n_categories):
+    def __cinit__(self, int n_features, cnp.ndarray n_classes, int n_outputs):
         """Constructor."""
-        cdef intp_t dummy = 0
+        cdef SIZE_t dummy = 0
         size_t_dtype = np.array(dummy).dtype
 
         n_classes = _check_n_classes(n_classes, size_t_dtype)
@@ -834,17 +662,9 @@ cdef class Tree:
         self.max_n_classes = np.max(n_classes)
         self.value_stride = n_outputs * self.max_n_classes
 
-        cdef intp_t k
+        cdef SIZE_t k
         for k in range(n_outputs):
             self.n_classes[k] = n_classes[k]
-
-        # store the number of categories per feature
-        # Note: it is expected to be passed in with a defined number
-        # per feature via the Python caller. So this array will never be
-        # "None".
-        safe_realloc(&self.n_categories, n_features)
-        for f in range(n_features):
-            self.n_categories[f] = <intp_t>n_categories[f]
 
         # Inner structures
         self.max_depth = 0
@@ -857,7 +677,6 @@ cdef class Tree:
         """Destructor."""
         # Free all inner structures
         free(self.n_classes)
-        free(self.n_categories)
         free(self.value)
         free(self.nodes)
 
@@ -865,8 +684,7 @@ cdef class Tree:
         """Reduce re-implementation, for pickling."""
         return (Tree, (self.n_features,
                        sizet_ptr_to_ndarray(self.n_classes, self.n_outputs),
-                       self.n_outputs,
-                       sizet_ptr_to_ndarray(self.n_categories, self.n_features)), self.__getstate__())
+                       self.n_outputs), self.__getstate__())
 
     def __getstate__(self):
         """Getstate re-implementation, for pickling."""
@@ -907,9 +725,9 @@ cdef class Tree:
         memcpy(self.nodes, cnp.PyArray_DATA(node_ndarray),
                self.capacity * sizeof(Node))
         memcpy(self.value, cnp.PyArray_DATA(value_ndarray),
-               self.capacity * self.value_stride * sizeof(float64_t))
+               self.capacity * self.value_stride * sizeof(double))
 
-    cdef int _resize(self, intp_t capacity) except -1 nogil:
+    cdef int _resize(self, SIZE_t capacity) except -1 nogil:
         """Resize all inner arrays to `capacity`, if `capacity` == -1, then
            double the size of the inner arrays.
 
@@ -921,7 +739,7 @@ cdef class Tree:
             with gil:
                 raise MemoryError()
 
-    cdef int _resize_c(self, intp_t capacity=INTPTR_MAX) except -1 nogil:
+    cdef int _resize_c(self, SIZE_t capacity=INTPTR_MAX) except -1 nogil:
         """Guts of _resize
 
         Returns -1 in case of failure to allocate memory (and raise MemoryError)
@@ -939,13 +757,11 @@ cdef class Tree:
         safe_realloc(&self.nodes, capacity)
         safe_realloc(&self.value, capacity * self.value_stride)
 
+        # value memory is initialised to 0 to enable classifier argmax
         if capacity > self.capacity:
-            # value memory is initialised to 0 to enable classifier argmax
             memset(<void*>(self.value + self.capacity * self.value_stride), 0,
                    (capacity - self.capacity) * self.value_stride *
-                   sizeof(float64_t))
-            # node memory is initialised to 0 to ensure deterministic pickle (padding in Node struct)
-            memset(<void*>(self.nodes + self.capacity), 0, (capacity - self.capacity) * sizeof(Node))
+                   sizeof(double))
 
         # if capacity smaller than node_count, adjust the counter
         if capacity < self.node_count:
@@ -954,29 +770,24 @@ cdef class Tree:
         self.capacity = capacity
         return 0
 
-    cdef intp_t _add_node(self, intp_t parent, bint is_left, bint is_leaf,
-                          intp_t feature,
-                          float64_t threshold,
-                          BITSET_DTYPE_C left_cat_bitset,
-                          int8_t split_kind,
-                          float64_t impurity,
-                          intp_t n_node_samples,
-                          float64_t weighted_n_node_samples,
-                          uint8_t missing_go_to_left) except -1 nogil:
+    cdef SIZE_t _add_node(self, SIZE_t parent, bint is_left, bint is_leaf,
+                          SIZE_t feature, double threshold, double impurity,
+                          SIZE_t n_node_samples,
+                          double weighted_n_node_samples,
+                          unsigned char missing_go_to_left) except -1 nogil:
         """Add a node to the tree.
 
         The new node registers itself as the child of its parent.
 
         Returns (size_t)(-1) on error.
         """
-        cdef intp_t node_id = self.node_count
+        cdef SIZE_t node_id = self.node_count
 
         if node_id >= self.capacity:
             if self._resize_c() != 0:
                 return INTPTR_MAX
 
         cdef Node* node = &self.nodes[node_id]
-
         node.impurity = impurity
         node.n_node_samples = n_node_samples
         node.weighted_n_node_samples = weighted_n_node_samples
@@ -992,23 +803,12 @@ cdef class Tree:
             node.right_child = _TREE_LEAF
             node.feature = _TREE_UNDEFINED
             node.threshold = _TREE_UNDEFINED
-            node.missing_go_to_left = 0
-            node.split_kind = SPLIT_LEAF
 
         else:
             # left_child and right_child will be set later
             node.feature = feature
-            if self.n_categories[feature] > 0:
-                node.threshold = -INFINITY
-                memcpy(
-                    node.left_cat_bitset,
-                    left_cat_bitset,
-                    sizeof(node.left_cat_bitset),
-                )
-            else:
-                node.threshold = threshold
+            node.threshold = threshold
             node.missing_go_to_left = missing_go_to_left
-            node.split_kind = split_kind
 
         self.node_count += 1
 
@@ -1037,42 +837,39 @@ cdef class Tree:
             raise ValueError("X should be in np.ndarray format, got %s"
                              % type(X))
 
-        if X.dtype != np.float32:
+        if X.dtype != DTYPE:
             raise ValueError("X.dtype should be np.float32, got %s" % X.dtype)
 
         # Extract input
-        cdef const float32_t[:, :] X_ndarray = X
-        cdef intp_t n_samples = X.shape[0]
-        cdef float32_t X_i_node_feature
+        cdef const DTYPE_t[:, :] X_ndarray = X
+        cdef SIZE_t n_samples = X.shape[0]
+        cdef DTYPE_t X_i_node_feature
 
         # Initialize output
-        cdef intp_t[:] out = np.zeros(n_samples, dtype=np.intp)
+        cdef SIZE_t[:] out = np.zeros(n_samples, dtype=np.intp)
 
         # Initialize auxiliary data-structure
         cdef Node* node = NULL
-        cdef intp_t i = 0
-
-        cdef bint go_left
+        cdef SIZE_t i = 0
 
         with nogil:
             for i in range(n_samples):
                 node = self.nodes
-                # While node not a leaf, traverse the tree
+                # While node not a leaf
                 while node.left_child != _TREE_LEAF:
                     X_i_node_feature = X_ndarray[i, node.feature]
-                    go_left = goes_left(
-                        node.threshold,
-                        node.left_cat_bitset,
-                        node.missing_go_to_left,
-                        node.split_kind,
-                        X_i_node_feature,
-                    )
-                    if go_left:
+                    # ... and node.right_child != _TREE_LEAF:
+                    if isnan(X_i_node_feature):
+                        if node.missing_go_to_left:
+                            node = &self.nodes[node.left_child]
+                        else:
+                            node = &self.nodes[node.right_child]
+                    elif X_i_node_feature <= node.threshold:
                         node = &self.nodes[node.left_child]
                     else:
                         node = &self.nodes[node.right_child]
 
-                out[i] = <intp_t>(node - self.nodes)  # node offset
+                out[i] = <SIZE_t>(node - self.nodes)  # node offset
 
         return np.asarray(out)
 
@@ -1080,42 +877,41 @@ cdef class Tree:
         """Finds the terminal region (=leaf node) for each sample in sparse X.
         """
         # Check input
-        if not (issparse(X) and X.format == 'csr'):
-            raise ValueError("X should be in CSR sparse format, got %s"
+        if not isspmatrix_csr(X):
+            raise ValueError("X should be in csr_matrix format, got %s"
                              % type(X))
 
-        if X.dtype != np.float32:
+        if X.dtype != DTYPE:
             raise ValueError("X.dtype should be np.float32, got %s" % X.dtype)
 
         # Extract input
-        cdef const float32_t[:] X_data = X.data
-        cdef const int32_t[:] X_indices = X.indices
-        cdef const int32_t[:] X_indptr = X.indptr
+        cdef const DTYPE_t[:] X_data = X.data
+        cdef const INT32_t[:] X_indices = X.indices
+        cdef const INT32_t[:] X_indptr = X.indptr
 
-        cdef intp_t n_samples = X.shape[0]
-        cdef intp_t n_features = X.shape[1]
+        cdef SIZE_t n_samples = X.shape[0]
+        cdef SIZE_t n_features = X.shape[1]
 
         # Initialize output
-        cdef intp_t[:] out = np.zeros(n_samples, dtype=np.intp)
+        cdef SIZE_t[:] out = np.zeros(n_samples, dtype=np.intp)
 
         # Initialize auxiliary data-structure
-        cdef float32_t feature_value = 0.
+        cdef DTYPE_t feature_value = 0.
         cdef Node* node = NULL
-        cdef float32_t* X_sample = NULL
-        cdef intp_t i = 0
-        cdef int32_t k = 0
-        cdef bint go_left
+        cdef DTYPE_t* X_sample = NULL
+        cdef SIZE_t i = 0
+        cdef INT32_t k = 0
 
         # feature_to_sample as a data structure records the last seen sample
         # for each feature; functionally, it is an efficient way to identify
         # which features are nonzero in the present sample.
-        cdef intp_t* feature_to_sample = NULL
+        cdef SIZE_t* feature_to_sample = NULL
 
         safe_realloc(&X_sample, n_features)
         safe_realloc(&feature_to_sample, n_features)
 
         with nogil:
-            memset(feature_to_sample, -1, n_features * sizeof(intp_t))
+            memset(feature_to_sample, -1, n_features * sizeof(SIZE_t))
 
             for i in range(n_samples):
                 node = self.nodes
@@ -1133,19 +929,12 @@ cdef class Tree:
                     else:
                         feature_value = 0.
 
-                    go_left = goes_left(
-                        node.threshold,
-                        node.left_cat_bitset,
-                        node.missing_go_to_left,
-                        node.split_kind,
-                        feature_value,
-                    )
-                    if go_left:
+                    if feature_value <= node.threshold:
                         node = &self.nodes[node.left_child]
                     else:
                         node = &self.nodes[node.right_child]
 
-                out[i] = <intp_t>(node - self.nodes)  # node offset
+                out[i] = <SIZE_t>(node - self.nodes)  # node offset
 
             # Free auxiliary arrays
             free(X_sample)
@@ -1168,24 +957,22 @@ cdef class Tree:
             raise ValueError("X should be in np.ndarray format, got %s"
                              % type(X))
 
-        if X.dtype != np.float32:
+        if X.dtype != DTYPE:
             raise ValueError("X.dtype should be np.float32, got %s" % X.dtype)
 
         # Extract input
-        cdef const float32_t[:, :] X_ndarray = X
-        cdef intp_t n_samples = X.shape[0]
-        cdef float32_t X_i_node_feature
+        cdef const DTYPE_t[:, :] X_ndarray = X
+        cdef SIZE_t n_samples = X.shape[0]
 
         # Initialize output
-        cdef intp_t[:] indptr = np.zeros(n_samples + 1, dtype=np.intp)
-        cdef intp_t[:] indices = np.zeros(
+        cdef SIZE_t[:] indptr = np.zeros(n_samples + 1, dtype=np.intp)
+        cdef SIZE_t[:] indices = np.zeros(
             n_samples * (1 + self.max_depth), dtype=np.intp
         )
 
         # Initialize auxiliary data-structure
         cdef Node* node = NULL
-        cdef intp_t i = 0
-        cdef bint go_left
+        cdef SIZE_t i = 0
 
         with nogil:
             for i in range(n_samples):
@@ -1195,76 +982,67 @@ cdef class Tree:
                 # Add all external nodes
                 while node.left_child != _TREE_LEAF:
                     # ... and node.right_child != _TREE_LEAF:
-                    indices[indptr[i + 1]] = <intp_t>(node - self.nodes)
+                    indices[indptr[i + 1]] = <SIZE_t>(node - self.nodes)
                     indptr[i + 1] += 1
 
-                    X_i_node_feature = X_ndarray[i, node.feature]
-                    go_left = goes_left(
-                        node.threshold,
-                        node.left_cat_bitset,
-                        node.missing_go_to_left,
-                        node.split_kind,
-                        X_i_node_feature,
-                    )
-                    if go_left:
+                    if X_ndarray[i, node.feature] <= node.threshold:
                         node = &self.nodes[node.left_child]
                     else:
                         node = &self.nodes[node.right_child]
 
                 # Add the leave node
-                indices[indptr[i + 1]] = <intp_t>(node - self.nodes)
+                indices[indptr[i + 1]] = <SIZE_t>(node - self.nodes)
                 indptr[i + 1] += 1
 
         indices = indices[:indptr[n_samples]]
-        cdef intp_t[:] data = np.ones(shape=len(indices), dtype=np.intp)
-        out = csr_array((data, indices, indptr),
-                        shape=(n_samples, self.node_count))
+        cdef SIZE_t[:] data = np.ones(shape=len(indices), dtype=np.intp)
+        out = csr_matrix((data, indices, indptr),
+                         shape=(n_samples, self.node_count))
 
-        return _align_api_if_sparse(out)
+        return out
 
     cdef inline object _decision_path_sparse_csr(self, object X):
         """Finds the decision path (=node) for each sample in X."""
 
         # Check input
-        if not (issparse(X) and X.format == "csr"):
-            raise ValueError("X should be in CSR sparse format, got %s"
+        if not isspmatrix_csr(X):
+            raise ValueError("X should be in csr_matrix format, got %s"
                              % type(X))
 
-        if X.dtype != np.float32:
+        if X.dtype != DTYPE:
             raise ValueError("X.dtype should be np.float32, got %s" % X.dtype)
 
         # Extract input
-        cdef const float32_t[:] X_data = X.data
-        cdef const int32_t[:] X_indices = X.indices
-        cdef const int32_t[:] X_indptr = X.indptr
+        cdef const DTYPE_t[:] X_data = X.data
+        cdef const INT32_t[:] X_indices = X.indices
+        cdef const INT32_t[:] X_indptr = X.indptr
 
-        cdef intp_t n_samples = X.shape[0]
-        cdef intp_t n_features = X.shape[1]
+        cdef SIZE_t n_samples = X.shape[0]
+        cdef SIZE_t n_features = X.shape[1]
 
         # Initialize output
-        cdef intp_t[:] indptr = np.zeros(n_samples + 1, dtype=np.intp)
-        cdef intp_t[:] indices = np.zeros(
+        cdef SIZE_t[:] indptr = np.zeros(n_samples + 1, dtype=np.intp)
+        cdef SIZE_t[:] indices = np.zeros(
             n_samples * (1 + self.max_depth), dtype=np.intp
         )
 
         # Initialize auxiliary data-structure
-        cdef float32_t feature_value = 0.
+        cdef DTYPE_t feature_value = 0.
         cdef Node* node = NULL
-        cdef float32_t* X_sample = NULL
-        cdef intp_t i = 0
-        cdef int32_t k = 0
-        cdef bint go_left
+        cdef DTYPE_t* X_sample = NULL
+        cdef SIZE_t i = 0
+        cdef INT32_t k = 0
 
         # feature_to_sample as a data structure records the last seen sample
         # for each feature; functionally, it is an efficient way to identify
         # which features are nonzero in the present sample.
-        cdef intp_t* feature_to_sample = NULL
+        cdef SIZE_t* feature_to_sample = NULL
 
         safe_realloc(&X_sample, n_features)
         safe_realloc(&feature_to_sample, n_features)
 
         with nogil:
-            memset(feature_to_sample, -1, n_features * sizeof(intp_t))
+            memset(feature_to_sample, -1, n_features * sizeof(SIZE_t))
 
             for i in range(n_samples):
                 node = self.nodes
@@ -1278,7 +1056,7 @@ cdef class Tree:
                 while node.left_child != _TREE_LEAF:
                     # ... and node.right_child != _TREE_LEAF:
 
-                    indices[indptr[i + 1]] = <intp_t>(node - self.nodes)
+                    indices[indptr[i + 1]] = <SIZE_t>(node - self.nodes)
                     indptr[i + 1] += 1
 
                     if feature_to_sample[node.feature] == i:
@@ -1287,20 +1065,13 @@ cdef class Tree:
                     else:
                         feature_value = 0.
 
-                    go_left = goes_left(
-                        node.threshold,
-                        node.left_cat_bitset,
-                        node.missing_go_to_left,
-                        node.split_kind,
-                        feature_value,
-                    )
-                    if go_left:
+                    if feature_value <= node.threshold:
                         node = &self.nodes[node.left_child]
                     else:
                         node = &self.nodes[node.right_child]
 
                 # Add the leave node
-                indices[indptr[i + 1]] = <intp_t>(node - self.nodes)
+                indices[indptr[i + 1]] = <SIZE_t>(node - self.nodes)
                 indptr[i + 1] += 1
 
             # Free auxiliary arrays
@@ -1308,11 +1079,11 @@ cdef class Tree:
             free(feature_to_sample)
 
         indices = indices[:indptr[n_samples]]
-        cdef intp_t[:] data = np.ones(shape=len(indices), dtype=np.intp)
-        out = csr_array((data, indices, indptr),
-                        shape=(n_samples, self.node_count))
+        cdef SIZE_t[:] data = np.ones(shape=len(indices), dtype=np.intp)
+        out = csr_matrix((data, indices, indptr),
+                         shape=(n_samples, self.node_count))
 
-        return _align_api_if_sparse(out)
+        return out
 
     cpdef compute_node_depths(self):
         """Compute the depth of each node in a tree.
@@ -1349,7 +1120,7 @@ cdef class Tree:
         cdef Node* node = nodes
         cdef Node* end_node = node + self.node_count
 
-        cdef float64_t normalizer = 0.
+        cdef double normalizer = 0.
 
         cdef cnp.float64_t[:] importances = np.zeros(self.n_features)
 
@@ -1418,9 +1189,9 @@ cdef class Tree:
             raise ValueError("Can't initialize array.")
         return arr
 
-    def compute_partial_dependence(self, float32_t[:, ::1] X,
-                                   const intp_t[::1] target_features,
-                                   float64_t[::1] out):
+    def compute_partial_dependence(self, DTYPE_t[:, ::1] X,
+                                   int[::1] target_features,
+                                   double[::1] out):
         """Partial dependence of the response on the ``target_feature`` set.
 
         For each sample in ``X`` a tree traversal is performed.
@@ -1449,21 +1220,20 @@ cdef class Tree:
             point.
         """
         cdef:
-            float64_t[::1] weight_stack = np.zeros(self.node_count,
-                                                   dtype=np.float64)
-            intp_t[::1] node_idx_stack = np.zeros(self.node_count,
+            double[::1] weight_stack = np.zeros(self.node_count,
+                                                dtype=np.float64)
+            SIZE_t[::1] node_idx_stack = np.zeros(self.node_count,
                                                   dtype=np.intp)
-            intp_t sample_idx
-            intp_t feature_idx
-            intp_t stack_size
-            float64_t left_sample_frac
-            float64_t current_weight
-            float64_t total_weight  # used for sanity check only
+            SIZE_t sample_idx
+            SIZE_t feature_idx
+            int stack_size
+            double left_sample_frac
+            double current_weight
+            double total_weight  # used for sanity check only
             Node *current_node  # use a pointer to avoid copying attributes
-            intp_t current_node_idx
+            SIZE_t current_node_idx
             bint is_target_feature
-            bint go_left
-            intp_t _TREE_LEAF = TREE_LEAF  # to avoid python interactions
+            SIZE_t _TREE_LEAF = TREE_LEAF  # to avoid python interactions
 
         for sample_idx in range(X.shape[0]):
             # init stacks for current sample
@@ -1495,14 +1265,7 @@ cdef class Tree:
 
                     if is_target_feature:
                         # In this case, we push left or right child on stack
-                        go_left = goes_left(
-                            current_node.threshold,
-                            current_node.left_cat_bitset,
-                            current_node.missing_go_to_left,
-                            current_node.split_kind,
-                            X[sample_idx, feature_idx],
-                        )
-                        if go_left:
+                        if X[sample_idx, feature_idx] <= current_node.threshold:
                             node_idx_stack[stack_size] = current_node.left_child
                         else:
                             node_idx_stack[stack_size] = current_node.right_child
@@ -1585,7 +1348,7 @@ def _dtype_to_dict(dtype):
 
 
 def _dtype_dict_with_modified_bitness(dtype_dict):
-    # field names in Node struct with intp_t types (see sklearn/tree/_tree.pxd)
+    # field names in Node struct with SIZE_t types (see sklearn/tree/_tree.pxd)
     indexing_field_names = ["left_child", "right_child", "feature", "n_node_samples"]
 
     expected_dtype_size = str(struct.calcsize("P"))
@@ -1601,7 +1364,7 @@ def _dtype_dict_with_modified_bitness(dtype_dict):
 
 
 def _all_compatible_dtype_dicts(dtype):
-    # The Cython code for decision trees uses platform-specific intp_t
+    # The Cython code for decision trees uses platform-specific SIZE_t
     # typed indexing fields that correspond to either i4 or i8 dtypes for
     # the matching fields in the numpy array depending on the bitness of
     # the platform (32 bit or 64 bit respectively).
@@ -1670,35 +1433,35 @@ cdef class _CCPPruneController:
     """Base class used by build_pruned_tree_ccp and ccp_pruning_path
     to control pruning.
     """
-    cdef bint stop_pruning(self, float64_t effective_alpha) noexcept nogil:
+    cdef bint stop_pruning(self, DOUBLE_t effective_alpha) noexcept nogil:
         """Return 1 to stop pruning and 0 to continue pruning"""
         return 0
 
-    cdef void save_metrics(self, float64_t effective_alpha,
-                           float64_t subtree_impurities) noexcept nogil:
+    cdef void save_metrics(self, DOUBLE_t effective_alpha,
+                           DOUBLE_t subtree_impurities) noexcept nogil:
         """Save metrics when pruning"""
         pass
 
-    cdef void after_pruning(self, uint8_t[:] in_subtree) noexcept nogil:
+    cdef void after_pruning(self, unsigned char[:] in_subtree) noexcept nogil:
         """Called after pruning"""
         pass
 
 
 cdef class _AlphaPruner(_CCPPruneController):
     """Use alpha to control when to stop pruning."""
-    cdef float64_t ccp_alpha
-    cdef intp_t capacity
+    cdef DOUBLE_t ccp_alpha
+    cdef SIZE_t capacity
 
-    def __cinit__(self, float64_t ccp_alpha):
+    def __cinit__(self, DOUBLE_t ccp_alpha):
         self.ccp_alpha = ccp_alpha
         self.capacity = 0
 
-    cdef bint stop_pruning(self, float64_t effective_alpha) noexcept nogil:
+    cdef bint stop_pruning(self, DOUBLE_t effective_alpha) noexcept nogil:
         # The subtree on the previous iteration has the greatest ccp_alpha
         # less than or equal to self.ccp_alpha
         return self.ccp_alpha < effective_alpha
 
-    cdef void after_pruning(self, uint8_t[:] in_subtree) noexcept nogil:
+    cdef void after_pruning(self, unsigned char[:] in_subtree) noexcept nogil:
         """Updates the number of leaves in subtree"""
         for i in range(in_subtree.shape[0]):
             if in_subtree[i]:
@@ -1707,28 +1470,28 @@ cdef class _AlphaPruner(_CCPPruneController):
 
 cdef class _PathFinder(_CCPPruneController):
     """Record metrics used to return the cost complexity path."""
-    cdef float64_t[:] ccp_alphas
-    cdef float64_t[:] impurities
-    cdef uint32_t count
+    cdef DOUBLE_t[:] ccp_alphas
+    cdef DOUBLE_t[:] impurities
+    cdef UINT32_t count
 
-    def __cinit__(self,  intp_t node_count):
+    def __cinit__(self,  int node_count):
         self.ccp_alphas = np.zeros(shape=(node_count), dtype=np.float64)
         self.impurities = np.zeros(shape=(node_count), dtype=np.float64)
         self.count = 0
 
     cdef void save_metrics(self,
-                           float64_t effective_alpha,
-                           float64_t subtree_impurities) noexcept nogil:
+                           DOUBLE_t effective_alpha,
+                           DOUBLE_t subtree_impurities) noexcept nogil:
         self.ccp_alphas[self.count] = effective_alpha
         self.impurities[self.count] = subtree_impurities
         self.count += 1
 
 
 cdef struct CostComplexityPruningRecord:
-    intp_t node_idx
-    intp_t parent
+    SIZE_t node_idx
+    SIZE_t parent
 
-cdef _cost_complexity_prune(uint8_t[:] leaves_in_subtree,  # OUT
+cdef _cost_complexity_prune(unsigned char[:] leaves_in_subtree,  # OUT
                             Tree orig_tree,
                             _CCPPruneController controller):
     """Perform cost complexity pruning.
@@ -1741,7 +1504,7 @@ cdef _cost_complexity_prune(uint8_t[:] leaves_in_subtree,  # OUT
 
     Parameters
     ----------
-    leaves_in_subtree : uint8_t[:]
+    leaves_in_subtree : unsigned char[:]
         Output for leaves of subtree
     orig_tree : Tree
         Original tree
@@ -1750,40 +1513,41 @@ cdef _cost_complexity_prune(uint8_t[:] leaves_in_subtree,  # OUT
     """
 
     cdef:
-        intp_t i
-        intp_t n_nodes = orig_tree.node_count
+        SIZE_t i
+        SIZE_t n_nodes = orig_tree.node_count
         # prior probability using weighted samples
-        float64_t[:] weighted_n_node_samples = orig_tree.weighted_n_node_samples
-        float64_t total_sum_weights = weighted_n_node_samples[0]
-        float64_t[:] impurity = orig_tree.impurity
+        DOUBLE_t[:] weighted_n_node_samples = orig_tree.weighted_n_node_samples
+        DOUBLE_t total_sum_weights = weighted_n_node_samples[0]
+        DOUBLE_t[:] impurity = orig_tree.impurity
         # weighted impurity of each node
-        float64_t[:] r_node = np.empty(shape=n_nodes, dtype=np.float64)
+        DOUBLE_t[:] r_node = np.empty(shape=n_nodes, dtype=np.float64)
 
-        intp_t[:] child_l = orig_tree.children_left
-        intp_t[:] child_r = orig_tree.children_right
-        intp_t[:] parent = np.zeros(shape=n_nodes, dtype=np.intp)
+        SIZE_t[:] child_l = orig_tree.children_left
+        SIZE_t[:] child_r = orig_tree.children_right
+        SIZE_t[:] parent = np.zeros(shape=n_nodes, dtype=np.intp)
 
         stack[CostComplexityPruningRecord] ccp_stack
         CostComplexityPruningRecord stack_record
-        intp_t node_idx
-        stack[intp_t] node_indices_stack
+        SIZE_t node_idx
+        stack[SIZE_t] node_indices_stack
 
-        intp_t[:] n_leaves = np.zeros(shape=n_nodes, dtype=np.intp)
-        float64_t[:] r_branch = np.zeros(shape=n_nodes, dtype=np.float64)
-        float64_t current_r
-        intp_t leaf_idx
-        intp_t parent_idx
+        SIZE_t[:] n_leaves = np.zeros(shape=n_nodes, dtype=np.intp)
+        DOUBLE_t[:] r_branch = np.zeros(shape=n_nodes, dtype=np.float64)
+        DOUBLE_t current_r
+        SIZE_t leaf_idx
+        SIZE_t parent_idx
 
         # candidate nodes that can be pruned
-        uint8_t[:] candidate_nodes = np.zeros(shape=n_nodes, dtype=np.uint8)
+        unsigned char[:] candidate_nodes = np.zeros(shape=n_nodes,
+                                                    dtype=np.uint8)
         # nodes in subtree
-        uint8_t[:] in_subtree = np.ones(shape=n_nodes, dtype=np.uint8)
-        intp_t pruned_branch_node_idx
-        float64_t subtree_alpha
-        float64_t effective_alpha
-        intp_t n_pruned_leaves
-        float64_t r_diff
-        float64_t max_float64 = np.finfo(np.float64).max
+        unsigned char[:] in_subtree = np.ones(shape=n_nodes, dtype=np.uint8)
+        SIZE_t pruned_branch_node_idx
+        DOUBLE_t subtree_alpha
+        DOUBLE_t effective_alpha
+        SIZE_t n_pruned_leaves
+        DOUBLE_t r_diff
+        DOUBLE_t max_float64 = np.finfo(np.float64).max
 
     # find parent node ids and leaves
     with nogil:
@@ -1889,7 +1653,7 @@ cdef _cost_complexity_prune(uint8_t[:] leaves_in_subtree,  # OUT
 def _build_pruned_tree_ccp(
     Tree tree,  # OUT
     Tree orig_tree,
-    float64_t ccp_alpha
+    DOUBLE_t ccp_alpha
 ):
     """Build a pruned tree from the original tree using cost complexity
     pruning.
@@ -1903,15 +1667,15 @@ def _build_pruned_tree_ccp(
         Location to place the pruned tree
     orig_tree : Tree
         Original tree
-    ccp_alpha : positive float64_t
+    ccp_alpha : positive double
         Complexity parameter. The subtree with the largest cost complexity
         that is smaller than ``ccp_alpha`` will be chosen. By default,
         no pruning is performed.
     """
 
     cdef:
-        intp_t n_nodes = orig_tree.node_count
-        uint8_t[:] leaves_in_subtree = np.zeros(
+        SIZE_t n_nodes = orig_tree.node_count
+        unsigned char[:] leaves_in_subtree = np.zeros(
             shape=n_nodes, dtype=np.uint8)
 
     pruning_controller = _AlphaPruner(ccp_alpha=ccp_alpha)
@@ -1943,7 +1707,7 @@ def ccp_pruning_path(Tree orig_tree):
             corresponding alpha value in ``ccp_alphas``.
     """
     cdef:
-        uint8_t[:] leaves_in_subtree = np.zeros(
+        unsigned char[:] leaves_in_subtree = np.zeros(
             shape=orig_tree.node_count, dtype=np.uint8)
 
     path_finder = _PathFinder(orig_tree.node_count)
@@ -1951,10 +1715,10 @@ def ccp_pruning_path(Tree orig_tree):
     _cost_complexity_prune(leaves_in_subtree, orig_tree, path_finder)
 
     cdef:
-        uint32_t total_items = path_finder.count
-        float64_t[:] ccp_alphas = np.empty(shape=total_items, dtype=np.float64)
-        float64_t[:] impurities = np.empty(shape=total_items, dtype=np.float64)
-        uint32_t count = 0
+        UINT32_t total_items = path_finder.count
+        DOUBLE_t[:] ccp_alphas = np.empty(shape=total_items, dtype=np.float64)
+        DOUBLE_t[:] impurities = np.empty(shape=total_items, dtype=np.float64)
+        UINT32_t count = 0
 
     while count < total_items:
         ccp_alphas[count] = path_finder.ccp_alphas[count]
@@ -1968,16 +1732,16 @@ def ccp_pruning_path(Tree orig_tree):
 
 
 cdef struct BuildPrunedRecord:
-    intp_t start
-    intp_t depth
-    intp_t parent
+    SIZE_t start
+    SIZE_t depth
+    SIZE_t parent
     bint is_left
 
-cdef void _build_pruned_tree(
+cdef _build_pruned_tree(
     Tree tree,  # OUT
     Tree orig_tree,
-    const uint8_t[:] leaves_in_subtree,
-    intp_t capacity
+    const unsigned char[:] leaves_in_subtree,
+    SIZE_t capacity
 ):
     """Build a pruned tree.
 
@@ -1990,28 +1754,28 @@ cdef void _build_pruned_tree(
         Location to place the pruned tree
     orig_tree : Tree
         Original tree
-    leaves_in_subtree : uint8_t memoryview, shape=(node_count, )
+    leaves_in_subtree : unsigned char memoryview, shape=(node_count, )
         Boolean mask for leaves to include in subtree
-    capacity : intp_t
+    capacity : SIZE_t
         Number of nodes to initially allocate in pruned tree
     """
     tree._resize(capacity)
 
     cdef:
-        intp_t orig_node_id
-        intp_t new_node_id
-        intp_t depth
-        intp_t parent
+        SIZE_t orig_node_id
+        SIZE_t new_node_id
+        SIZE_t depth
+        SIZE_t parent
         bint is_left
         bint is_leaf
 
         # value_stride for original tree and new tree are the same
-        intp_t value_stride = orig_tree.value_stride
-        intp_t max_depth_seen = -1
+        SIZE_t value_stride = orig_tree.value_stride
+        SIZE_t max_depth_seen = -1
         int rc = 0
         Node* node
-        float64_t* orig_value_ptr
-        float64_t* new_value_ptr
+        double* orig_value_ptr
+        double* new_value_ptr
 
         stack[BuildPrunedRecord] prune_stack
         BuildPrunedRecord stack_record
@@ -2032,18 +1796,8 @@ cdef void _build_pruned_tree(
             is_leaf = leaves_in_subtree[orig_node_id]
             node = &orig_tree.nodes[orig_node_id]
 
-            # protect against an infinite loop as a runtime error, when leaves_in_subtree
-            # are improperly set where a node is not marked as a leaf, but is a node
-            # in the original tree. Thus, it violates the assumption that the node
-            # is a leaf in the pruned tree, or has a descendant that will be pruned.
-            if (not is_leaf and node.left_child == _TREE_LEAF
-                    and node.right_child == _TREE_LEAF):
-                rc = -2
-                break
-
             new_node_id = tree._add_node(
-                parent, is_left, is_leaf, node.feature,
-                node.threshold, node.left_cat_bitset, node.split_kind,
+                parent, is_left, is_leaf, node.feature, node.threshold,
                 node.impurity, node.n_node_samples,
                 node.weighted_n_node_samples, node.missing_go_to_left)
 
@@ -2054,7 +1808,7 @@ cdef void _build_pruned_tree(
             # copy value from original tree to new tree
             orig_value_ptr = orig_tree.value + value_stride * orig_node_id
             new_value_ptr = tree.value + value_stride * new_node_id
-            memcpy(new_value_ptr, orig_value_ptr, sizeof(float64_t) * value_stride)
+            memcpy(new_value_ptr, orig_value_ptr, sizeof(double) * value_stride)
 
             if not is_leaf:
                 # Push right child on stack
@@ -2071,33 +1825,3 @@ cdef void _build_pruned_tree(
             tree.max_depth = max_depth_seen
     if rc == -1:
         raise MemoryError("pruning tree")
-    elif rc == -2:
-        raise ValueError(
-            "Node has reached a leaf in the original tree, but is not "
-            "marked as a leaf in the leaves_in_subtree mask."
-        )
-
-
-def _build_pruned_tree_py(Tree tree, Tree orig_tree, const uint8_t[:] leaves_in_subtree):
-    """Build a pruned tree.
-
-    Build a pruned tree from the original tree by transforming the nodes in
-    ``leaves_in_subtree`` into leaves.
-
-    Parameters
-    ----------
-    tree : Tree
-        Location to place the pruned tree
-    orig_tree : Tree
-        Original tree
-    leaves_in_subtree : uint8_t ndarray, shape=(node_count, )
-        Boolean mask for leaves to include in subtree. The array must have
-        the same size as the number of nodes in the original tree.
-    """
-    if leaves_in_subtree.shape[0] != orig_tree.node_count:
-        raise ValueError(
-            f"The length of leaves_in_subtree {len(leaves_in_subtree)} must be "
-            f"equal to the number of nodes in the original tree {orig_tree.node_count}."
-        )
-
-    _build_pruned_tree(tree, orig_tree, leaves_in_subtree, orig_tree.node_count)

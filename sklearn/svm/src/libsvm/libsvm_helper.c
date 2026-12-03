@@ -1,6 +1,5 @@
 #include <stdlib.h>
-#define PY_SSIZE_T_CLEAN
-#include <Python.h>
+#include <numpy/arrayobject.h>
 #include "svm.h"
 #include "_svm_cython_blas_helpers.h"
 
@@ -17,9 +16,9 @@
  * but libsvm does not expose this structure, so we define it here
  * along some utilities to convert from numpy arrays.
  *
- * Authors: The scikit-learn developers
- * SPDX-License-Identifier: BSD-3-Clause
+ * License: BSD 3 clause
  *
+ * Author: 2010 Fabian Pedregosa <fabian.pedregosa@inria.fr>
  */
 
 
@@ -38,10 +37,10 @@
  * contiguous, but in practice its a reasonable assumption.
  *
  */
-struct svm_node *dense_to_libsvm (double *x, Py_ssize_t *dims)
+struct svm_node *dense_to_libsvm (double *x, npy_intp *dims)
 {
     struct svm_node *node;
-    Py_ssize_t len_row = dims[1];
+    npy_intp len_row = dims[1];
     double *tx = x;
     int i;
 
@@ -90,7 +89,7 @@ void set_parameter(struct svm_parameter *param, int svm_type, int kernel_type, i
 /*
  * Fill an svm_problem struct. problem->x will be malloc'd.
  */
-void set_problem(struct svm_problem *problem, char *X, char *Y, char *sample_weight, Py_ssize_t *dims, int kernel_type)
+void set_problem(struct svm_problem *problem, char *X, char *Y, char *sample_weight, npy_intp *dims, int kernel_type)
 {
     if (problem == NULL) return;
     problem->l = (int) dims[0]; /* number of samples */
@@ -113,9 +112,9 @@ void set_problem(struct svm_problem *problem, char *X, char *Y, char *sample_wei
  *
  */
 struct svm_model *set_model(struct svm_parameter *param, int nr_class,
-                            char *SV, Py_ssize_t *SV_dims,
-                            char *support, Py_ssize_t *support_dims,
-                            Py_ssize_t *sv_coef_strides,
+                            char *SV, npy_intp *SV_dims,
+                            char *support, npy_intp *support_dims,
+                            npy_intp *sv_coef_strides,
                             char *sv_coef, char *rho, char *nSV,
                             char *probA, char *probB)
 {
@@ -215,18 +214,18 @@ model_error:
 /*
  * Get the number of support vectors in a model.
  */
-Py_ssize_t get_l(struct svm_model *model)
+npy_intp get_l(struct svm_model *model)
 {
-    return (Py_ssize_t) model->l;
+    return (npy_intp) model->l;
 }
 
 /*
  * Get the number of classes in a model, = 2 in regression/one class
  * svm.
  */
-Py_ssize_t get_nr(struct svm_model *model)
+npy_intp get_nr(struct svm_model *model)
 {
-    return (Py_ssize_t) model->nr_class;
+    return (npy_intp) model->nr_class;
 }
 
 /*
@@ -253,10 +252,10 @@ void copy_sv_coef(char *data, struct svm_model *model)
     }
 }
 
-void copy_intercept(char *data, struct svm_model *model, Py_ssize_t *dims)
+void copy_intercept(char *data, struct svm_model *model, npy_intp *dims)
 {
     /* intercept = -rho */
-    Py_ssize_t i, n = dims[0];
+    npy_intp i, n = dims[0];
     double t, *ddata = (double *) data;
     for (i=0; i<n; ++i) {
         t = model->rho[i];
@@ -271,7 +270,7 @@ void copy_intercept(char *data, struct svm_model *model, Py_ssize_t *dims)
  * structures, so we have to do the conversion on the fly and also
  * iterate fast over data.
  */
-void copy_SV(char *data, struct svm_model *model, Py_ssize_t *dims)
+void copy_SV(char *data, struct svm_model *model, npy_intp *dims)
 {
     int i, n = model->l;
     double *tdata = (double *) data;
@@ -297,12 +296,12 @@ void copy_nSV(char *data, struct svm_model *model)
     memcpy(data, model->nSV, model->nr_class * sizeof(int));
 }
 
-void copy_probA(char *data, struct svm_model *model, Py_ssize_t * dims)
+void copy_probA(char *data, struct svm_model *model, npy_intp * dims)
 {
     memcpy(data, model->probA, dims[0] * sizeof(double));
 }
 
-void copy_probB(char *data, struct svm_model *model, Py_ssize_t * dims)
+void copy_probB(char *data, struct svm_model *model, npy_intp * dims)
 {
     memcpy(data, model->probB, dims[0] * sizeof(double));
 }
@@ -312,12 +311,12 @@ void copy_probB(char *data, struct svm_model *model, Py_ssize_t * dims)
  *
  *  It will return -1 if we run out of memory.
  */
-int copy_predict(char *predict, struct svm_model *model, Py_ssize_t *predict_dims,
+int copy_predict(char *predict, struct svm_model *model, npy_intp *predict_dims,
                  char *dec_values, BlasFunctions *blas_functions)
 {
     double *t = (double *) dec_values;
     struct svm_node *predict_nodes;
-    Py_ssize_t i;
+    npy_intp i;
 
     predict_nodes = dense_to_libsvm((double *) predict, predict_dims);
 
@@ -332,9 +331,9 @@ int copy_predict(char *predict, struct svm_model *model, Py_ssize_t *predict_dim
 }
 
 int copy_predict_values(char *predict, struct svm_model *model,
-                        Py_ssize_t *predict_dims, char *dec_values, int nr_class, BlasFunctions *blas_functions)
+                        npy_intp *predict_dims, char *dec_values, int nr_class, BlasFunctions *blas_functions)
 {
-    Py_ssize_t i;
+    npy_intp i;
     struct svm_node *predict_nodes;
     predict_nodes = dense_to_libsvm((double *) predict, predict_dims);
     if (predict_nodes == NULL)
@@ -351,13 +350,13 @@ int copy_predict_values(char *predict, struct svm_model *model,
 
 
 
-int copy_predict_proba(char *predict, struct svm_model *model, Py_ssize_t *predict_dims,
+int copy_predict_proba(char *predict, struct svm_model *model, npy_intp *predict_dims,
                  char *dec_values, BlasFunctions *blas_functions)
 {
-    Py_ssize_t i, n, m;
+    npy_intp i, n, m;
     struct svm_node *predict_nodes;
     n = predict_dims[0];
-    m = (Py_ssize_t) model->nr_class;
+    m = (npy_intp) model->nr_class;
     predict_nodes = dense_to_libsvm((double *) predict, predict_dims);
     if (predict_nodes == NULL)
         return -1;

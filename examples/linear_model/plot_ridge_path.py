@@ -22,17 +22,16 @@ When alpha is very large, the regularization effect dominates the
 squared loss function and the coefficients tend to zero.
 At the end of the path, as alpha tends toward zero
 and the solution tends towards the ordinary least squares, coefficients
-exhibit big oscillations. In practice it is necessary to tune alpha
+exhibit big oscillations. In practise it is necessary to tune alpha
 in such a way that a balance is maintained between both.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Fabian Pedregosa -- <fabian.pedregosa@inria.fr>
+# License: BSD 3 clause
 
-import matplotlib.pyplot as plt
 import numpy as np
-
+import matplotlib.pyplot as plt
 from sklearn import linear_model
 
 # X is the 10x10 Hilbert matrix
@@ -63,9 +62,6 @@ ax.set_xscale("log")
 ax.set_xlim(ax.get_xlim()[::-1])  # reverse axis
 plt.xlabel("alpha")
 plt.ylabel("weights")
-plt.title("Ridge Coefficients vs Regularization Strength (alpha)")
+plt.title("Ridge coefficients as a function of the regularization")
 plt.axis("tight")
-plt.legend(
-    [f"Feature {i + 1}" for i in range(X.shape[1])], loc="best", fontsize="small"
-)
 plt.show()

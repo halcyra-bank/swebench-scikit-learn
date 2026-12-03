@@ -25,8 +25,8 @@ full-path.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Alexandre Gramfort <alexandre.gramfort@inria.fr>
+# License: BSD 3 clause
 
 # %%
 # Load data
@@ -37,12 +37,11 @@ from sklearn import datasets
 iris = datasets.load_iris()
 X = iris.data
 y = iris.target
-feature_names = iris.feature_names
 
-# %%
-# Here we remove the third class to make the problem a binary classification
 X = X[y != 2]
 y = y[y != 2]
+
+X /= X.max()  # Normalize X to speed-up convergence
 
 # %%
 # Compute regularization path
@@ -50,35 +49,24 @@ y = y[y != 2]
 
 import numpy as np
 
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn import linear_model
 from sklearn.svm import l1_min_c
 
-cs = l1_min_c(X, y, loss="log") * np.logspace(0, 1, 16)
-alphas = 1 / cs
+cs = l1_min_c(X, y, loss="log") * np.logspace(0, 10, 16)
 
-# %%
-# Create a pipeline with `StandardScaler` and `LogisticRegression`, to normalize
-# the data before fitting a linear model, in order to speed-up convergence and
-# make the coefficients comparable. Also, as a side effect, since the data is now
-# centered around 0, we don't need to fit an intercept.
-clf = make_pipeline(
-    StandardScaler(),
-    LogisticRegression(
-        l1_ratio=1,
-        solver="newton-cd",
-        tol=1e-6,
-        max_iter=int(1e6),
-        warm_start=True,
-        fit_intercept=False,
-    ),
+clf = linear_model.LogisticRegression(
+    penalty="l1",
+    solver="liblinear",
+    tol=1e-6,
+    max_iter=int(1e6),
+    warm_start=True,
+    intercept_scaling=10000.0,
 )
 coefs_ = []
-for alpha in alphas:
-    clf.set_params(logisticregression__alpha=alpha)
+for c in cs:
+    clf.set_params(C=c)
     clf.fit(X, y)
-    coefs_.append(clf["logisticregression"].coef_.ravel().copy())
+    coefs_.append(clf.coef_.ravel().copy())
 
 coefs_ = np.array(coefs_)
 
@@ -88,19 +76,10 @@ coefs_ = np.array(coefs_)
 
 import matplotlib.pyplot as plt
 
-# Colorblind-friendly palette (IBM Color Blind Safe palette)
-colors = ["#648FFF", "#785EF0", "#DC267F", "#FE6100"]
-
-plt.figure(figsize=(10, 6))
-for i in range(coefs_.shape[1]):
-    plt.semilogx(
-        alphas, coefs_[:, i], marker="o", color=colors[i], label=feature_names[i]
-    )
-
+plt.plot(np.log10(cs), coefs_, marker="o")
 ymin, ymax = plt.ylim()
-plt.xlabel("alpha")
+plt.xlabel("log(C)")
 plt.ylabel("Coefficients")
 plt.title("Logistic Regression Path")
-plt.legend()
 plt.axis("tight")
 plt.show()

@@ -1,10 +1,7 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: John Kirkham, Meekail Zain, Thomas Fan
 
-from libc.math cimport isinf
+from libc.math cimport isnan, isinf
 from cython cimport floating
-
-from sklearn.utils._typedefs cimport inlinable_isnan
 
 
 cpdef enum FiniteStatus:
@@ -46,7 +43,7 @@ cdef inline FiniteStatus _isfinite_disable_nan(floating* a_ptr,
     cdef floating v
     for i in range(length):
         v = a_ptr[i]
-        if inlinable_isnan(v):
+        if isnan(v):
             return FiniteStatus.has_nan
         elif isinf(v):
             return FiniteStatus.has_infinite

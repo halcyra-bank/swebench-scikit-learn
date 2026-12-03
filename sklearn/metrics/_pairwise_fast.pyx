@@ -1,22 +1,26 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Andreas Mueller <amueller@ais.uni-bonn.de>
+#         Lars Buitinck
+#         Paolo Toccaceli
+#
+# License: BSD 3 clause
 
+cimport numpy as cnp
 from cython cimport floating
 from cython.parallel cimport prange
 from libc.math cimport fabs
 
-from sklearn.utils._typedefs cimport intp_t
+from ..utils._openmp_helpers import _openmp_effective_n_threads
 
-from sklearn.utils._openmp_helpers import _openmp_effective_n_threads
+cnp.import_array()
 
 
 def _chi2_kernel_fast(floating[:, :] X,
                       floating[:, :] Y,
                       floating[:, :] result):
-    cdef intp_t i, j, k
-    cdef intp_t n_samples_X = X.shape[0]
-    cdef intp_t n_samples_Y = Y.shape[0]
-    cdef intp_t n_features = X.shape[1]
+    cdef cnp.npy_intp i, j, k
+    cdef cnp.npy_intp n_samples_X = X.shape[0]
+    cdef cnp.npy_intp n_samples_Y = Y.shape[0]
+    cdef cnp.npy_intp n_features = X.shape[1]
     cdef double res, nom, denom
 
     with nogil:
@@ -48,7 +52,7 @@ def _sparse_manhattan(
     ...                   Y.data, Y.indices, Y.indptr,
     ...                   D)
     """
-    cdef intp_t px, py, i, j, ix, iy
+    cdef cnp.npy_intp px, py, i, j, ix, iy
     cdef double d = 0.0
 
     cdef int m = D.shape[0]

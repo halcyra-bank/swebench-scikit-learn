@@ -32,14 +32,16 @@ necessarily related to visualisation.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 # %%
 # Generate distorted image
 # ------------------------
 import numpy as np
-from scipy.datasets import face
+
+
+try:  # Scipy >= 1.10
+    from scipy.datasets import face
+except ImportError:
+    from scipy.misc import face
 
 raccoon_face = face(gray=True)
 

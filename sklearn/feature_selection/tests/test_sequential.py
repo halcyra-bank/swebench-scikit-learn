@@ -1,17 +1,17 @@
-import numpy as np
 import pytest
+import scipy
+import numpy as np
 from numpy.testing import assert_array_equal
 
-from sklearn.cluster import KMeans
-from sklearn.datasets import make_blobs, make_classification, make_regression
-from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.feature_selection import SequentialFeatureSelector
-from sklearn.linear_model import LinearRegression
-from sklearn.model_selection import LeaveOneGroupOut, cross_val_score
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.utils.fixes import CSR_CONTAINERS
+from sklearn.pipeline import make_pipeline
+from sklearn.feature_selection import SequentialFeatureSelector
+from sklearn.datasets import make_regression, make_blobs, make_classification
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.model_selection import cross_val_score, LeaveOneGroupOut
+from sklearn.cluster import KMeans
+from sklearn.neighbors import KNeighborsClassifier
 
 
 def test_bad_n_features_to_select():
@@ -184,12 +184,11 @@ def test_sanity(seed, direction, n_features_to_select, expected_selected_feature
     assert_array_equal(sfs.get_support(indices=True), expected_selected_features)
 
 
-@pytest.mark.parametrize("csr_container", CSR_CONTAINERS)
-def test_sparse_support(csr_container):
+def test_sparse_support():
     # Make sure sparse data is supported
 
     X, y = make_regression(n_features=10)
-    X = csr_container(X)
+    X = scipy.sparse.csr_matrix(X)
     sfs = SequentialFeatureSelector(
         LinearRegression(), n_features_to_select="auto", cv=2
     )
@@ -278,7 +277,7 @@ def test_forward_neg_tol_error():
         tol=-1e-3,
     )
 
-    with pytest.raises(ValueError, match="tol must be strictly positive"):
+    with pytest.raises(ValueError, match="tol must be positive"):
         sfs.fit(X, y)
 
 
@@ -321,12 +320,3 @@ def test_cv_generator_support():
 
     sfs = SequentialFeatureSelector(knc, n_features_to_select=5, cv=splits)
     sfs.fit(X, y)
-
-
-def test_fit_rejects_params_with_no_routing_enabled():
-    X, y = make_classification(random_state=42)
-    est = LinearRegression()
-    sfs = SequentialFeatureSelector(estimator=est)
-
-    with pytest.raises(ValueError, match="is only supported if"):
-        sfs.fit(X, y, sample_weight=np.ones_like(y))

@@ -13,15 +13,16 @@ refer to the :ref:`User Guide <gp_kernels>`.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Jan Hendrik Metzen <jhm@informatik.uni-bremen.de>
+#          Guillaume Lemaitre <g.lemaitre58@gmail.com>
+# License: BSD 3 clause
 
 # %%
 # Helper function
 # ---------------
 #
 # Before presenting each individual kernel available for Gaussian processes,
-# we will define a helper function allowing us plotting samples drawn from
+# we will define an helper function allowing us plotting samples drawn from
 # the Gaussian process.
 #
 # This function will take a
@@ -126,8 +127,8 @@ print(
 )
 
 # %%
-# Rational Quadratic kernel
-# .........................
+# Rational Quadradtic kernel
+# ..........................
 from sklearn.gaussian_process.kernels import RationalQuadratic
 
 kernel = 1.0 * RationalQuadratic(length_scale=1.0, alpha=0.1, alpha_bounds=(1e-5, 1e15))
@@ -200,7 +201,7 @@ from sklearn.gaussian_process.kernels import ConstantKernel, DotProduct
 kernel = ConstantKernel(0.1, (0.01, 10.0)) * (
     DotProduct(sigma_0=1.0, sigma_0_bounds=(0.1, 10.0)) ** 2
 )
-gpr = GaussianProcessRegressor(kernel=kernel, random_state=0, normalize_y=True)
+gpr = GaussianProcessRegressor(kernel=kernel, random_state=0)
 
 fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True, figsize=(10, 8))
 

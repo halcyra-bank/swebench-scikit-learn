@@ -1,26 +1,25 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
+# Author: Vlad Niculae
+# License: BSD 3 clause
 
 import numpy as np
 import pytest
+import warnings
 
-from sklearn.datasets import make_sparse_coded_signal
-from sklearn.exceptions import ConvergenceWarning
+from sklearn.utils._testing import assert_allclose
+from sklearn.utils._testing import assert_array_equal
+from sklearn.utils._testing import assert_array_almost_equal
+from sklearn.utils._testing import ignore_warnings
+
+
 from sklearn.linear_model import (
-    LinearRegression,
-    OrthogonalMatchingPursuit,
-    OrthogonalMatchingPursuitCV,
     orthogonal_mp,
     orthogonal_mp_gram,
+    OrthogonalMatchingPursuit,
+    OrthogonalMatchingPursuitCV,
+    LinearRegression,
 )
 from sklearn.utils import check_random_state
-from sklearn.utils._testing import (
-    assert_allclose,
-    assert_array_almost_equal,
-    assert_array_equal,
-    ignore_warnings,
-)
+from sklearn.datasets import make_sparse_coded_signal
 
 n_samples, n_features, n_nonzero_coefs, n_targets = 25, 35, 5, 3
 y, X, gamma = make_sparse_coded_signal(
@@ -37,6 +36,30 @@ y *= 10
 G, Xy = np.dot(X.T, X), np.dot(X.T, y)
 # this makes X (n_samples, n_features)
 # and y (n_samples, 3)
+
+
+# TODO(1.4): remove
+@pytest.mark.parametrize(
+    "OmpModel", [OrthogonalMatchingPursuit, OrthogonalMatchingPursuitCV]
+)
+@pytest.mark.parametrize(
+    "normalize, n_warnings", [(True, 1), (False, 1), ("deprecated", 0)]
+)
+def test_assure_warning_when_normalize(OmpModel, normalize, n_warnings):
+    # check that we issue a FutureWarning when normalize was set
+    rng = check_random_state(0)
+    n_samples = 200
+    n_features = 2
+    X = rng.randn(n_samples, n_features)
+    X[X < 0.1] = 0.0
+    y = rng.rand(n_samples)
+
+    model = OmpModel(normalize=normalize)
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always", FutureWarning)
+        model.fit(X, y)
+
+    assert len([w.message for w in rec]) == n_warnings
 
 
 def test_correct_shapes():
@@ -78,16 +101,20 @@ def test_with_without_gram_tol():
     )
 
 
-@pytest.mark.parametrize("precompute", [False, True])
-def test_unreachable_accuracy(precompute):
-    msg = "Orthogonal matching pursuit ended prematurely due to linear dependence"
-    with pytest.warns(ConvergenceWarning, match=msg):
-        coef_tol_0 = orthogonal_mp(X, y, tol=0, precompute=precompute)
-    with pytest.warns(ConvergenceWarning, match=msg):
-        coef_n_zero = orthogonal_mp(
-            X, y, n_nonzero_coefs=n_features, precompute=precompute
+def test_unreachable_accuracy():
+    assert_array_almost_equal(
+        orthogonal_mp(X, y, tol=0), orthogonal_mp(X, y, n_nonzero_coefs=n_features)
+    )
+    warning_message = (
+        "Orthogonal matching pursuit ended prematurely "
+        "due to linear dependence in the dictionary. "
+        "The requested precision might not have been met."
+    )
+    with pytest.warns(RuntimeWarning, match=warning_message):
+        assert_array_almost_equal(
+            orthogonal_mp(X, y, tol=0, precompute=True),
+            orthogonal_mp(X, y, precompute=True, n_nonzero_coefs=n_features),
         )
-    assert_allclose(coef_tol_0, coef_n_zero)
 
 
 @pytest.mark.parametrize("positional_params", [(X, y), (G, Xy)])
@@ -125,6 +152,8 @@ def test_orthogonal_mp_gram_readonly():
     assert_array_almost_equal(gamma[:, 0], gamma_gram, decimal=2)
 
 
+# TODO(1.4): 'normalize' to be removed
+@pytest.mark.filterwarnings("ignore:'normalize' was deprecated")
 def test_estimator():
     omp = OrthogonalMatchingPursuit(n_nonzero_coefs=n_nonzero_coefs)
     omp.fit(X, y[:, 0])
@@ -154,17 +183,6 @@ def test_estimator():
     assert np.count_nonzero(omp.coef_) <= n_targets * n_nonzero_coefs
 
 
-def test_estimator_n_nonzero_coefs():
-    """Check `n_nonzero_coefs_` correct when `tol` is and isn't set."""
-    omp = OrthogonalMatchingPursuit(n_nonzero_coefs=n_nonzero_coefs)
-    omp.fit(X, y[:, 0])
-    assert omp.n_nonzero_coefs_ == n_nonzero_coefs
-
-    omp = OrthogonalMatchingPursuit(n_nonzero_coefs=n_nonzero_coefs, tol=0.5)
-    omp.fit(X, y[:, 0])
-    assert omp.n_nonzero_coefs_ is None
-
-
 def test_identical_regressors():
     newX = X.copy()
     newX[:, 1] = newX[:, 0]
@@ -176,7 +194,7 @@ def test_identical_regressors():
         "due to linear dependence in the dictionary. "
         "The requested precision might not have been met."
     )
-    with pytest.warns(ConvergenceWarning, match=warning_message):
+    with pytest.warns(RuntimeWarning, match=warning_message):
         orthogonal_mp(newX, newy, n_nonzero_coefs=2)
 
 
@@ -222,21 +240,26 @@ def test_omp_return_path_prop_with_gram():
     assert_array_almost_equal(path[:, :, -1], last)
 
 
+# TODO(1.4): 'normalize' to be removed
+@pytest.mark.filterwarnings("ignore:'normalize' was deprecated")
 def test_omp_cv():
     y_ = y[:, 0]
     gamma_ = gamma[:, 0]
-    ompcv = OrthogonalMatchingPursuitCV(fit_intercept=False, max_iter=10)
-    with ignore_warnings(category=ConvergenceWarning):
-        ompcv.fit(X, y_)
+    ompcv = OrthogonalMatchingPursuitCV(
+        normalize=True, fit_intercept=False, max_iter=10
+    )
+    ompcv.fit(X, y_)
     assert ompcv.n_nonzero_coefs_ == n_nonzero_coefs
-    assert_allclose(ompcv.coef_, gamma_)
+    assert_array_almost_equal(ompcv.coef_, gamma_)
     omp = OrthogonalMatchingPursuit(
-        fit_intercept=False, n_nonzero_coefs=ompcv.n_nonzero_coefs_
+        normalize=True, fit_intercept=False, n_nonzero_coefs=ompcv.n_nonzero_coefs_
     )
     omp.fit(X, y_)
-    assert_allclose(ompcv.coef_, omp.coef_)
+    assert_array_almost_equal(ompcv.coef_, omp.coef_)
 
 
+# TODO(1.4): 'normalize' to be removed
+@pytest.mark.filterwarnings("ignore:'normalize' was deprecated")
 def test_omp_reaches_least_squares():
     # Use small simple data; it's a sanity check but OMP can stop early
     rng = check_random_state(0)

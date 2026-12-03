@@ -1,52 +1,39 @@
 """Kernel Principal Components Analysis."""
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-from numbers import Integral, Real
+# Author: Mathieu Blondel <mathieu@mblondel.org>
+#         Sylvain Marie <sylvain.marie@schneider-electric.com>
+# License: BSD 3 clause
 
 import numpy as np
+from numbers import Integral, Real
 from scipy import linalg
-from scipy.linalg import eigh
 from scipy.sparse.linalg import eigsh
+from scipy.linalg import eigh
 
-from sklearn.base import (
-    BaseEstimator,
-    ClassNamePrefixFeaturesOutMixin,
-    TransformerMixin,
-    _fit_context,
-)
-from sklearn.exceptions import NotFittedError
-from sklearn.metrics.pairwise import pairwise_kernels
-from sklearn.preprocessing import KernelCenterer
-from sklearn.utils._arpack import _init_arpack_v0
-from sklearn.utils._param_validation import Interval, StrOptions
-from sklearn.utils.extmath import _randomized_eigsh, svd_flip
-from sklearn.utils.validation import (
-    _check_psd_eigenvalues,
+from ..utils._arpack import _init_arpack_v0
+from ..utils.extmath import svd_flip, _randomized_eigsh
+from ..utils.validation import (
     check_is_fitted,
-    validate_data,
+    _check_psd_eigenvalues,
 )
+from ..utils._param_validation import Interval, StrOptions
+from ..exceptions import NotFittedError
+from ..base import BaseEstimator, TransformerMixin, ClassNamePrefixFeaturesOutMixin
+from ..preprocessing import KernelCenterer
+from ..metrics.pairwise import pairwise_kernels
 
 
 class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
-    """Kernel Principal component analysis (KPCA).
+    """Kernel Principal component analysis (KPCA) [1]_.
 
-    Non-linear dimensionality reduction through the use of kernels [1]_, see also
-    :ref:`metrics`.
+    Non-linear dimensionality reduction through the use of kernels (see
+    :ref:`metrics`).
 
     It uses the :func:`scipy.linalg.eigh` LAPACK implementation of the full SVD
     or the :func:`scipy.sparse.linalg.eigsh` ARPACK implementation of the
     truncated SVD, depending on the shape of the input data and the number of
     components to extract. It can also use a randomized truncated SVD by the
     method proposed in [3]_, see `eigen_solver`.
-
-    For a usage example and comparison between
-    Principal Components Analysis (PCA) and its kernelized version (KPCA), see
-    :ref:`sphx_glr_auto_examples_decomposition_plot_kernel_pca.py`.
-
-    For a usage example in denoising images using KPCA, see
-    :ref:`sphx_glr_auto_examples_applications_plot_digits_denoising.py`.
 
     Read more in the :ref:`User Guide <kernel_PCA>`.
 
@@ -63,7 +50,7 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         Kernel coefficient for rbf, poly and sigmoid kernels. Ignored by other
         kernels. If ``gamma`` is ``None``, then it is set to ``1/n_features``.
 
-    degree : float, default=3
+    degree : int, default=3
         Degree for poly kernels. Ignored by other kernels.
 
     coef0 : float, default=1
@@ -144,16 +131,22 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         for reproducible results across multiple function calls.
         See :term:`Glossary <random_state>`.
 
+        .. versionadded:: 0.18
+
     copy_X : bool, default=True
         If True, input X is copied and stored by the model in the `X_fit_`
         attribute. If no further changes will be done to X, setting
         `copy_X=False` saves memory by storing a reference.
+
+        .. versionadded:: 0.18
 
     n_jobs : int, default=None
         The number of parallel jobs to run.
         ``None`` means 1 unless in a :obj:`joblib.parallel_backend` context.
         ``-1`` means using all processors. See :term:`Glossary <n_jobs>`
         for more details.
+
+        .. versionadded:: 0.18
 
     Attributes
     ----------
@@ -180,6 +173,8 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -209,7 +204,7 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
        "Kernel principal component analysis."
        International conference on artificial neural networks.
        Springer, Berlin, Heidelberg, 1997.
-       <https://graphics.stanford.edu/courses/cs233-25-spring/ReferencedPapers/scholkopf_kernel.pdf>`_
+       <https://people.eecs.berkeley.edu/~wainwrig/stat241b/scholkopf_kernel.pdf>`_
 
     .. [2] `Bakır, Gökhan H., Jason Weston, and Bernhard Schölkopf.
        "Learning to find pre-images."
@@ -250,7 +245,7 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
             Interval(Real, 0, None, closed="left"),
             None,
         ],
-        "degree": [Interval(Real, 0, None, closed="left")],
+        "degree": [Interval(Integral, 0, None, closed="left")],
         "coef0": [Interval(Real, None, None, closed="neither")],
         "kernel_params": [dict, None],
         "alpha": [Interval(Real, 0, None, closed="left")],
@@ -317,10 +312,10 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
             X, Y, metric=self.kernel, filter_params=True, n_jobs=self.n_jobs, **params
         )
 
-    def _fit_transform_in_place(self, K):
+    def _fit_transform(self, K):
         """Fit's using kernel K"""
-        # center kernel in place
-        K = self._centerer.fit(K).transform(K, copy=False)
+        # center kernel
+        K = self._centerer.fit_transform(K)
 
         # adjust n_components according to user inputs
         if self.n_components is None:
@@ -362,7 +357,9 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         )
 
         # flip eigenvectors' sign to enforce deterministic output
-        self.eigenvectors_, _ = svd_flip(u=self.eigenvectors_, v=None)
+        self.eigenvectors_, _ = svd_flip(
+            self.eigenvectors_, np.zeros_like(self.eigenvectors_).T
+        )
 
         # sort eigenvectors in descending order
         indices = self.eigenvalues_.argsort()[::-1]
@@ -407,7 +404,6 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         self.dual_coef_ = linalg.solve(K, X, assume_a="pos", overwrite_a=True)
         self.X_transformed_fit_ = X_transformed
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """Fit the model from data in X.
 
@@ -425,15 +421,15 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         self : object
             Returns the instance itself.
         """
+        self._validate_params()
+
         if self.fit_inverse_transform and self.kernel == "precomputed":
             raise ValueError("Cannot fit_inverse_transform with a precomputed kernel.")
-        X = validate_data(self, X, accept_sparse="csr", copy=self.copy_X)
+        X = self._validate_data(X, accept_sparse="csr", copy=self.copy_X)
         self.gamma_ = 1 / X.shape[1] if self.gamma is None else self.gamma
-        self._centerer = KernelCenterer().set_output(transform="default")
+        self._centerer = KernelCenterer()
         K = self._get_kernel(X)
-        # When kernel="precomputed", K is X but it's safe to perform in place operations
-        # on K because a copy was made before if requested by copy_X.
-        self._fit_transform_in_place(K)
+        self._fit_transform(K)
 
         if self.fit_inverse_transform:
             # no need to use the kernel to transform X, use shortcut expression
@@ -463,7 +459,7 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         Returns
         -------
         X_new : ndarray of shape (n_samples, n_components)
-            Transformed values.
+            Returns the instance itself.
         """
         self.fit(X, **params)
 
@@ -487,11 +483,10 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         Returns
         -------
         X_new : ndarray of shape (n_samples, n_components)
-            Projection of X in the first principal components, where `n_samples`
-            is the number of samples and `n_components` is the number of the components.
+            Returns the instance itself.
         """
         check_is_fitted(self)
-        X = validate_data(self, X, accept_sparse="csr", reset=False)
+        X = self._validate_data(X, accept_sparse="csr", reset=False)
 
         # Compute centered gram matrix between X and training data X_fit_
         K = self._centerer.transform(self._get_kernel(X, self.X_fit_))
@@ -537,9 +532,8 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
 
         Returns
         -------
-        X_original : ndarray of shape (n_samples, n_features)
-            Original data, where `n_samples` is the number of samples
-            and `n_features` is the number of features.
+        X_new : ndarray of shape (n_samples, n_features)
+            Returns the instance itself.
 
         References
         ----------
@@ -558,12 +552,11 @@ class KernelPCA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator
         K = self._get_kernel(X, self.X_transformed_fit_)
         return np.dot(K, self.dual_coef_)
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.sparse = True
-        tags.transformer_tags.preserves_dtype = ["float64", "float32"]
-        tags.input_tags.pairwise = self.kernel == "precomputed"
-        return tags
+    def _more_tags(self):
+        return {
+            "preserves_dtype": [np.float64, np.float32],
+            "pairwise": self.kernel == "precomputed",
+        }
 
     @property
     def _n_features_out(self):

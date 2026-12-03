@@ -6,20 +6,19 @@ Random projection benchmark
 Benchmarks for random projections.
 
 """
-
-import collections
 import gc
-import optparse
 import sys
+import optparse
 from datetime import datetime
+import collections
 
 import numpy as np
 import scipy.sparse as sp
 
 from sklearn import clone
 from sklearn.random_projection import (
-    GaussianRandomProjection,
     SparseRandomProjection,
+    GaussianRandomProjection,
     johnson_lindenstrauss_min_dim,
 )
 
@@ -70,7 +69,7 @@ def bench_scikit_transformer(X, transformer):
 # Gaussian distributed values
 def make_sparse_random_data(n_samples, n_features, n_nonzeros, random_state=None):
     rng = np.random.RandomState(random_state)
-    data_coo = sp.coo_array(
+    data_coo = sp.coo_matrix(
         (
             rng.randn(n_nonzeros),
             (

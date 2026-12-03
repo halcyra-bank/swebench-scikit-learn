@@ -2,17 +2,6 @@
 
 .. currentmodule:: sklearn
 
-.. _release_notes_1_2:
-
-===========
-Version 1.2
-===========
-
-For a short description of the main highlights of the release, please refer to
-:ref:`sphx_glr_auto_examples_release_highlights_plot_release_highlights_1_2_0.py`.
-
-.. include:: changelog_legend.inc
-
 .. _changes_1_2_2:
 
 Version 1.2.2
@@ -40,8 +29,8 @@ Changelog
 :mod:`sklearn.cluster`
 ......................
 
-- |Fix| Fixed a bug in :class:`cluster.BisectingKMeans`, preventing `fit` from randomly
-  failing due to a permutation of the labels when running multiple inits.
+- |Fix| Fixed a bug in :class:`cluster.BisectingKMeans`, preventing `fit` to randomly
+  fail due to a permutation of the labels when running multiple inits.
   :pr:`25563` by :user:`Jérémie du Boisberranger <jeremiedbb>`.
 
 :mod:`sklearn.compose`
@@ -72,7 +61,7 @@ Changelog
 
 - |Fix| Raise a more informative error message in :func:`inspection.partial_dependence`
   when dealing with mixed data type categories that cannot be sorted by
-  :func:`numpy.unique`. This problem usually happens when categories are `str` and
+  :func:`numpy.unique`. This problem usually happen when categories are `str` and
   missing values are present using `np.nan`.
   :pr:`25774` by :user:`Guillaume Lemaitre <glemaitre>`.
 
@@ -87,7 +76,7 @@ Changelog
 :mod:`sklearn.preprocessing`
 ............................
 
-- |Fix| `preprocessing.OneHotEncoder.drop_idx_` now properly
+- |Fix| :attr:`preprocessing.OneHotEncoder.drop_idx_` now properly 
   references the dropped category in the `categories_` attribute
   when there are infrequent categories. :pr:`25589` by `Thomas Fan`_.
 
@@ -129,10 +118,9 @@ parameters, may produce different models from the previous version. This often
 occurs due to changes in the modelling logic (bug fixes or enhancements), or in
 random sampling procedures.
 
-- |Fix| The fitted components in
-  :class:`decomposition.MiniBatchDictionaryLearning` might differ. The online
-  updates of the sufficient statistics now properly take the sizes of the
-  batches into account.
+- |Fix| The fitted components in :class:`MiniBatchDictionaryLearning` might differ. The
+  online updates of the sufficient statistics now properly take the sizes of the batches
+  into account.
   :pr:`25354` by :user:`Jérémie du Boisberranger <jeremiedbb>`.
 
 - |Fix| The `categories_` attribute of :class:`preprocessing.OneHotEncoder` now
@@ -163,7 +151,7 @@ Changelog
 ...................
 
 - |Fix| Fix a regression in `BaseEstimator.__getstate__` that would prevent
-  certain estimators from being pickled when using Python 3.11. :pr:`25188` by
+  certain estimators to be pickled when using Python 3.11. :pr:`25188` by
   :user:`Benjamin Bossan <BenjaminBossan>`.
 
 - |Fix| Inheriting from :class:`base.TransformerMixin` will only wrap the `transform`
@@ -174,7 +162,7 @@ Changelog
 
 - |Fix| Fixes an inconsistency in :func:`datasets.fetch_openml` between liac-arff
   and pandas parser when a leading space is introduced after the delimiter.
-  The ARFF specs require ignoring the leading space.
+  The ARFF specs requires to ignore the leading space.
   :pr:`25312` by :user:`Guillaume Lemaitre <glemaitre>`.
 
 - |Fix| Fixes a bug in :func:`datasets.fetch_openml` when using `parser="pandas"`
@@ -185,7 +173,7 @@ Changelog
 ............................
 
 - |Fix| Fixed a bug in :class:`decomposition.MiniBatchDictionaryLearning` where the
-  online updates of the sufficient statistics were not correct when calling
+  online updates of the sufficient statistics where not correct when calling
   `partial_fit` on batches of different sizes.
   :pr:`25354` by :user:`Jérémie du Boisberranger <jeremiedbb>`.
 
@@ -198,7 +186,7 @@ Changelog
 .......................
 
 - |Fix| :class:`ensemble.RandomForestClassifier`,
-  :class:`ensemble.RandomForestRegressor`, :class:`ensemble.ExtraTreesClassifier`
+  :class:`ensemble.RandomForestRegressor` :class:`ensemble.ExtraTreesClassifier`
   and :class:`ensemble.ExtraTreesRegressor` now support sparse readonly datasets.
   :pr:`25341` by :user:`Julien Jerphanion <jjerphan>`
 
@@ -226,7 +214,7 @@ Changelog
 ..............................
 
 - |Fix| :func:`model_selection.cross_validate` with multimetric scoring in
-  case of some failing scorers the non-failing scorers now return proper
+  case of some failing scorers the non-failing scorers now returns proper
   scores instead of `error_score` values.
   :pr:`23101` by :user:`András Simon <simonandras>` and `Thomas Fan`_.
 
@@ -239,7 +227,7 @@ Changelog
 
 - |Fix| Improves error message in :class:`neural_network.MLPClassifier` and
   :class:`neural_network.MLPRegressor`, when `early_stopping=True` and
-  `partial_fit` is called. :pr:`25694` by `Thomas Fan`_.
+  :meth:`partial_fit` is called. :pr:`25694` by `Thomas Fan`_.
 
 :mod:`sklearn.preprocessing`
 ............................
@@ -267,7 +255,7 @@ Changelog
   boolean. The type is maintained, instead of converting to `float64.`
   :pr:`25147` by :user:`Tim Head <betatim>`.
 
-- |API| `utils.fixes.delayed` is deprecated in 1.2.1 and will be removed
+- |API| :func:`utils.fixes.delayed` is deprecated in 1.2.1 and will be removed
   in 1.5. Instead, import :func:`utils.parallel.delayed` and use it in
   conjunction with the newly introduced :func:`utils.parallel.Parallel`
   to ensure proper propagation of the scikit-learn configuration to
@@ -280,6 +268,11 @@ Version 1.2.0
 =============
 
 **December 2022**
+
+For a short description of the main highlights of the release, please refer to
+:ref:`sphx_glr_auto_examples_release_highlights_plot_release_highlights_1_2_0.py`.
+
+.. include:: changelog_legend.inc
 
 Changed models
 --------------
@@ -301,7 +294,7 @@ random sampling procedures.
   to a tiny value. Moreover, `verbose` is now properly propagated to L-BFGS-B.
   :pr:`23619` by :user:`Christian Lorentzen <lorentzenchr>`.
 
-- |Enhancement| The default value for `eps` :func:`metrics.log_loss` has changed
+- |Enhancement| The default value for `eps` :func:`metrics.logloss` has changed
   from `1e-15` to `"auto"`. `"auto"` sets `eps` to `np.finfo(y_pred.dtype).eps`.
   :pr:`24354` by :user:`Safiuddin Khaja <Safikh>` and :user:`gsiisg <gsiisg>`.
 
@@ -313,7 +306,7 @@ random sampling procedures.
   :pr:`22527` by :user:`Meekail Zain <micky774>` and `Thomas Fan`_.
 
 - |Fix| The condition for early stopping has now been changed in
-  `linear_model._sgd_fast._plain_sgd` which is used by
+  :func:`linear_model._sgd_fast._plain_sgd` which is used by
   :class:`linear_model.SGDRegressor` and :class:`linear_model.SGDClassifier`. The old
   condition did not disambiguate between
   training and validation set and had an effect of overscaling the error tolerance.
@@ -326,7 +319,7 @@ random sampling procedures.
 
 - |API| The default value of `tol` was changed from `1e-3` to `1e-4` for
   :func:`linear_model.ridge_regression`, :class:`linear_model.Ridge` and
-  :class:`linear_model.RidgeClassifier`.
+  :class:`linear_model.`RidgeClassifier`.
   :pr:`24465` by :user:`Christian Lorentzen <lorentzenchr>`.
 
 Changes impacting all modules
@@ -365,8 +358,8 @@ Changes impacting all modules
   - :class:`sklearn.semi_supervised.LabelPropagation`
   - :class:`sklearn.semi_supervised.LabelSpreading`
 
-  For instance :meth:`sklearn.neighbors.NearestNeighbors.kneighbors` and
-  :meth:`sklearn.neighbors.NearestNeighbors.radius_neighbors`
+  For instance :class:`sklearn.neighbors.NearestNeighbors.kneighbors` and
+  :class:`sklearn.neighbors.NearestNeighbors.radius_neighbors`
   can respectively be up to ×20 and ×5 faster than previously on a laptop.
 
   Moreover, implementations of those two algorithms are now suitable
@@ -431,8 +424,8 @@ Changelog
 ...................
 
 - |Enhancement| Introduces :class:`base.ClassNamePrefixFeaturesOutMixin` and
-  :class:`base.ClassNamePrefixFeaturesOutMixin` mixins that define
-  :term:`get_feature_names_out` for common transformer use cases.
+  :class:`base.ClassNamePrefixFeaturesOutMixin` mixins that defines
+  :term:`get_feature_names_out` for common transformer uses cases.
   :pr:`24688` by `Thomas Fan`_.
 
 :mod:`sklearn.calibration`
@@ -466,7 +459,7 @@ Changelog
   :pr:`23038` by :user:`Meekail Zain <micky774>`.
 
 - |Enhancement| :class:`cluster.SpectralClustering` and
-  :func:`cluster.spectral_clustering` now propagate the `eigen_tol` parameter
+  :func:`cluster.spectral_clustering` now propagates the `eigen_tol` parameter
   to all choices of `eigen_solver`. Includes a new option `eigen_tol="auto"`
   and begins deprecation to change the default from `eigen_tol=0` to
   `eigen_tol="auto"` in version 1.3.
@@ -503,7 +496,7 @@ Changelog
   :pr:`19075` by :user:`Carlos Ramos Carreño <vnmabus>`.
 
 - |Fix| Make sure that :func:`datasets.fetch_lfw_people` and
-  :func:`datasets.fetch_lfw_pairs` internally crop images based on the
+  :func:`datasets.fetch_lfw_pairs` internally crops images based on the
   `slice_` parameter.
   :pr:`24951` by :user:`Guillaume Lemaitre <glemaitre>`.
 
@@ -515,7 +508,7 @@ Changelog
   :pr:`22268` by :user:`MohamedBsh <Bsh>`.
 
 - |Enhancement| :class:`decomposition.SparsePCA` and
-  :class:`decomposition.MiniBatchSparsePCA` now implement an `inverse_transform`
+  :class:`decomposition.MiniBatchSparsePCA` now implements an `inverse_transform`
   function.
   :pr:`23905` by :user:`Guillaume Lemaitre <glemaitre>`.
 
@@ -591,7 +584,7 @@ Changelog
   and :user:`Vincent Maladiere <Vincent-Maladiere>`.
 
 - |Enhancement| :class:`ensemble.HistGradientBoostingClassifier` and
-  :class:`ensemble.HistGradientBoostingRegressor` now accept their
+  :class:`ensemble.HistGradientBoostingClassifier` now accept their
   `monotonic_cst` parameter to be passed as a dictionary in addition
   to the previously supported array-like format.
   Such dictionary have feature names as keys and one of `-1`, `0`, `1`
@@ -698,7 +691,7 @@ Changelog
 
 - |Enhancement| :class:`kernel_approximation.RBFSampler` now accepts
   `'scale'` option for parameter `gamma`.
-  :pr:`24755` by :user:`Hleb Levitski <glevv>`.
+  :pr:`24755` by :user:`Gleb Levitski <GLevV>`.
 
 :mod:`sklearn.linear_model`
 ...........................
@@ -803,15 +796,15 @@ Changelog
   (`average="micro"`) for the One-vs-Rest multiclass case (`multi_class="ovr"`).
   :pr:`24338` by :user:`Arturo Amor <ArturoAmorQ>`.
 
-- |Enhancement| Adds an `"auto"` option to `eps` in :func:`metrics.log_loss`.
+- |Enhancement| Adds an `"auto"` option to `eps` in :func:`metrics.logloss`.
   This option will automatically set the `eps` value depending on the data
   type of `y_pred`. In addition, the default value of `eps` is changed from
   `1e-15` to the new `"auto"` option.
   :pr:`24354` by :user:`Safiuddin Khaja <Safikh>` and :user:`gsiisg <gsiisg>`.
 
 - |Fix| Allows `csr_matrix` as input for parameter: `y_true` of
-  the :func:`metrics.label_ranking_average_precision_score` metric.
-  :pr:`23442` by :user:`Sean Atukorala <ShehanAT>`
+   the :func:`metrics.label_ranking_average_precision_score` metric.
+   :pr:`23442` by :user:`Sean Atukorala <ShehanAT>`
 
 - |Fix| :func:`metrics.ndcg_score` will now trigger a warning when the `y_true`
   value contains a negative value. Users may still use negative values, but the
@@ -894,7 +887,7 @@ Changelog
   :pr:`10468` by :user:`Ruben <icfly2>` and :pr:`22993` by
   :user:`Jovan Stojanovic <jovan-stojanovic>`.
 
-- |Enhancement| `neighbors.NeighborsBase` now accepts
+- |Enhancement| :class:`neighbors.NeighborsBase` now accepts
   Minkowski semi-metric (i.e. when :math:`0 < p < 1` for
   `metric="minkowski"`) for `algorithm="auto"` or `algorithm="brute"`.
   :pr:`24750` by :user:`Rudresh Veerkhare <RudreshVeerkhare>`
@@ -977,7 +970,7 @@ Changelog
 - |Enhancement| :func:`utils.validation.column_or_1d` now accepts a `dtype`
   parameter to specific `y`'s dtype. :pr:`22629` by `Thomas Fan`_.
 
-- |Enhancement| `utils.extmath.cartesian` now accepts arrays with different
+- |Enhancement| :func:`utils.extmath.cartesian` now accepts arrays with different
   `dtype` and will cast the output to the most permissive `dtype`.
   :pr:`25067` by :user:`Guillaume Lemaitre <glemaitre>`.
 
@@ -998,7 +991,8 @@ Changelog
   and will be removed in 1.4.
   :pr:`24523` by :user:`Mia Bajic <clytaemnestra>`.
 
-.. rubric:: Code and documentation contributors
+Code and Documentation Contributors
+-----------------------------------
 
 Thanks to everyone who has contributed to the maintenance and improvement of
 the project since version 1.1, including:
@@ -1023,7 +1017,7 @@ Papadopoulos Orfanos, Dimitris Litsidis, drewhogg, Duarte OC, Dwight Lindquist,
 Eden Brekke, Edern, Edoardo Abati, Eleanore Denies, EliaSchiavon, Emir,
 ErmolaevPA, Fabrizio Damicelli, fcharras, Felipe Siola, Flynn,
 francesco-tuveri, Franck Charras, ftorres16, Gael Varoquaux, Geevarghese
-George, genvalen, GeorgiaMayDay, Gianr Lazz, Hleb Levitski, Glòria Macià
+George, genvalen, GeorgiaMayDay, Gianr Lazz, Gleb Levitski, Glòria Macià
 Muñoz, Guillaume Lemaitre, Guillem García Subies, Guitared, gunesbayir,
 Haesun Park, Hansin Ahuja, Hao Chun Chang, Harsh Agrawal, harshit5674,
 hasan-yaman, henrymooresc, Henry Sorsky, Hristo Vrigazov, htsedebenham, humahn,

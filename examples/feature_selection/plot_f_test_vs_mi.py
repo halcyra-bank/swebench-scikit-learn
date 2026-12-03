@@ -23,12 +23,8 @@ perception for this example. Both methods correctly mark x_3 as irrelevant.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import matplotlib.pyplot as plt
 import numpy as np
-
+import matplotlib.pyplot as plt
 from sklearn.feature_selection import f_regression, mutual_info_regression
 
 np.random.seed(0)

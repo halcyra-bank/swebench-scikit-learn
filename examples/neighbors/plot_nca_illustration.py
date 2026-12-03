@@ -10,16 +10,14 @@ space. Please refer to the :ref:`User Guide <nca>` for more information.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# License: BSD 3 clause
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib import cm
-from scipy.special import logsumexp
-
+import matplotlib.pyplot as plt
 from sklearn.datasets import make_classification
 from sklearn.neighbors import NeighborhoodComponentsAnalysis
+from matplotlib import cm
+from scipy.special import logsumexp
 
 # %%
 # Original points

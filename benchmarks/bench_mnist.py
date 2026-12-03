@@ -26,27 +26,30 @@ Example of output :
     dummy                         0.00s       0.01s       0.8973
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Issam H. Laradji
+#         Arnaud Joly <arnaud.v.joly@gmail.com>
+# License: BSD 3 clause
 
-import argparse
 import os
 from time import time
-
+import argparse
 import numpy as np
 from joblib import Memory
 
-from sklearn.datasets import fetch_openml, get_data_home
+from sklearn.datasets import fetch_openml
+from sklearn.datasets import get_data_home
+from sklearn.ensemble import ExtraTreesClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.dummy import DummyClassifier
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
-from sklearn.kernel_approximation import Nystroem, RBFSampler
-from sklearn.linear_model import LogisticRegression
+from sklearn.kernel_approximation import Nystroem
+from sklearn.kernel_approximation import RBFSampler
 from sklearn.metrics import zero_one_loss
-from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.svm import LinearSVC
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils import check_array
+from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
 
 # Memoize the data extraction and memory map the resulting
 # train / test splits in readonly mode
@@ -59,7 +62,7 @@ def load_data(dtype=np.float32, order="F"):
     ######################################################################
     # Load dataset
     print("Loading dataset...")
-    data = fetch_openml("mnist_784", as_frame=True)
+    data = fetch_openml("mnist_784", as_frame=True, parser="pandas")
     X = check_array(data["data"], dtype=dtype, order=order)
     y = data["target"]
 
@@ -83,10 +86,10 @@ ESTIMATORS = {
     "ExtraTrees": ExtraTreesClassifier(),
     "RandomForest": RandomForestClassifier(),
     "Nystroem-SVM": make_pipeline(
-        Nystroem(gamma=0.015, n_components=1000), LinearSVC(C=100)
+        Nystroem(gamma=0.015, n_components=1000), LinearSVC(C=100, dual="auto")
     ),
     "SampledRBF-SVM": make_pipeline(
-        RBFSampler(gamma=0.015, n_components=1000), LinearSVC(C=100)
+        RBFSampler(gamma=0.015, n_components=1000), LinearSVC(C=100, dual="auto")
     ),
     "LogisticRegression-SAG": LogisticRegression(solver="sag", tol=1e-1, C=1e4),
     "LogisticRegression-SAGA": LogisticRegression(solver="saga", tol=1e-1, C=1e4),

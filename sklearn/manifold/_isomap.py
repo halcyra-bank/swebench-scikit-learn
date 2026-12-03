@@ -1,29 +1,25 @@
 """Isomap for manifold learning"""
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
+# Author: Jake Vanderplas  -- <vanderplas@astro.washington.edu>
+# License: BSD 3 clause (C) 2011
 import warnings
-from numbers import Integral, Real
 
 import numpy as np
-from scipy.sparse import issparse
-from scipy.sparse.csgraph import connected_components, shortest_path
+from numbers import Integral, Real
 
-from sklearn.base import (
-    BaseEstimator,
-    ClassNamePrefixFeaturesOutMixin,
-    TransformerMixin,
-    _fit_context,
-)
-from sklearn.decomposition import KernelPCA
-from sklearn.metrics.pairwise import _VALID_METRICS
-from sklearn.neighbors import NearestNeighbors, kneighbors_graph, radius_neighbors_graph
-from sklearn.preprocessing import KernelCenterer
-from sklearn.utils._param_validation import Interval, StrOptions
-from sklearn.utils.fixes import _ensure_sparse_index_int32
-from sklearn.utils.graph import _fix_connected_components
-from sklearn.utils.validation import check_is_fitted
+from scipy.sparse import issparse
+from scipy.sparse.csgraph import shortest_path
+from scipy.sparse.csgraph import connected_components
+
+from ..base import BaseEstimator, TransformerMixin, ClassNamePrefixFeaturesOutMixin
+from ..neighbors import NearestNeighbors, kneighbors_graph
+from ..neighbors import radius_neighbors_graph
+from ..utils.validation import check_is_fitted
+from ..decomposition import KernelPCA
+from ..preprocessing import KernelCenterer
+from ..utils.graph import _fix_connected_components
+from ..utils._param_validation import Interval, StrOptions
+from ..metrics.pairwise import _VALID_METRICS
 
 
 class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
@@ -94,14 +90,20 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         If metric is "precomputed", X is assumed to be a distance matrix and
         must be square. X may be a :term:`Glossary <sparse graph>`.
 
-    p : float, default=2
+        .. versionadded:: 0.22
+
+    p : int, default=2
         Parameter for the Minkowski metric from
         sklearn.metrics.pairwise.pairwise_distances. When p = 1, this is
         equivalent to using manhattan_distance (l1), and euclidean_distance
         (l2) for p = 2. For arbitrary p, minkowski_distance (l_p) is used.
 
+        .. versionadded:: 0.22
+
     metric_params : dict, default=None
         Additional keyword arguments for the metric function.
+
+        .. versionadded:: 0.22
 
     Attributes
     ----------
@@ -121,6 +123,8 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -231,7 +235,7 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
             tol=self.tol,
             max_iter=self.max_iter,
             n_jobs=self.n_jobs,
-        ).set_output(transform="default")
+        )
 
         if self.n_neighbors is not None:
             nbg = kneighbors_graph(
@@ -290,7 +294,6 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
                 **self.nbrs_.effective_metric_params_,
             )
 
-        _ensure_sparse_index_int32(nbg)
         self.dist_matrix_ = shortest_path(nbg, method=self.path_method, directed=False)
 
         if self.nbrs_._fit_X.dtype == np.float32:
@@ -329,10 +332,6 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         evals = self.kernel_pca_.eigenvalues_
         return np.sqrt(np.sum(G_center**2) - np.sum(evals**2)) / G.shape[0]
 
-    @_fit_context(
-        # Isomap.metric is not validated yet
-        prefer_skip_nested_validation=False
-    )
     def fit(self, X, y=None):
         """Compute the embedding vectors for data X.
 
@@ -351,13 +350,10 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         self : object
             Returns a fitted instance of self.
         """
+        self._validate_params()
         self._fit_transform(X)
         return self
 
-    @_fit_context(
-        # Isomap.metric is not validated yet
-        prefer_skip_nested_validation=False
-    )
     def fit_transform(self, X, y=None):
         """Fit the model from data in X and transform X.
 
@@ -375,6 +371,7 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         X_new : array-like, shape (n_samples, n_components)
             X transformed in the new space.
         """
+        self._validate_params()
         self._fit_transform(X)
         return self.embedding_
 
@@ -429,8 +426,5 @@ class Isomap(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
 
         return self.kernel_pca_.transform(G_X)
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.transformer_tags.preserves_dtype = ["float64", "float32"]
-        tags.input_tags.sparse = True
-        return tags
+    def _more_tags(self):
+        return {"preserves_dtype": [np.float64, np.float32]}

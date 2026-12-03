@@ -1,20 +1,23 @@
 """Affinity Propagation clustering algorithm."""
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Alexandre Gramfort alexandre.gramfort@inria.fr
+#        Gael Varoquaux gael.varoquaux@normalesup.org
 
-import warnings
+# License: BSD 3 clause
+
 from numbers import Integral, Real
+import warnings
 
 import numpy as np
 
-from sklearn._config import config_context
-from sklearn.base import BaseEstimator, ClusterMixin, _fit_context
-from sklearn.exceptions import ConvergenceWarning
-from sklearn.metrics import euclidean_distances, pairwise_distances_argmin
-from sklearn.utils import check_random_state
-from sklearn.utils._param_validation import Interval, StrOptions, validate_params
-from sklearn.utils.validation import check_is_fitted, validate_data
+from ..exceptions import ConvergenceWarning
+from ..base import BaseEstimator, ClusterMixin
+from ..utils import check_random_state
+from ..utils._param_validation import Interval, StrOptions, validate_params
+from ..utils.validation import check_is_fitted
+from ..metrics import euclidean_distances
+from ..metrics import pairwise_distances_argmin
+from .._config import config_context
 
 
 def _equal_similarities_and_preferences(S, preference):
@@ -51,7 +54,7 @@ def _affinity_propagation(
             "All samples have mutually equal similarities. "
             "Returning arbitrary cluster center(s)."
         )
-        if preference.flat[0] > S.flat[n_samples - 1]:
+        if preference.flat[0] >= S.flat[n_samples - 1]:
             return (
                 (np.arange(n_samples), np.arange(n_samples), 0)
                 if return_n_iter
@@ -100,7 +103,7 @@ def _affinity_propagation(
         R += tmp
 
         # tmp = Rp; compute availabilities
-        np.maximum(R, 0, out=tmp)
+        np.maximum(R, 0, tmp)
         tmp.flat[:: n_samples + 1] = R.flat[:: n_samples + 1]
 
         # tmp = -Anew
@@ -148,7 +151,7 @@ def _affinity_propagation(
         c[I] = np.arange(K)  # Identify clusters
         # Refine the final set of exemplars and clusters and return results
         for k in range(K):
-            ii = np.asarray(c == k).nonzero()[0]
+            ii = np.where(c == k)[0]
             j = np.argmax(np.sum(S[ii[:, np.newaxis], ii], axis=0))
             I[k] = ii[j]
 
@@ -183,8 +186,7 @@ def _affinity_propagation(
     {
         "S": ["array-like"],
         "return_n_iter": ["boolean"],
-    },
-    prefer_skip_nested_validation=False,
+    }
 )
 def affinity_propagation(
     S,
@@ -241,6 +243,9 @@ def affinity_propagation(
         Use an int for reproducible results across function calls.
         See the :term:`Glossary <random_state>`.
 
+        .. versionadded:: 0.23
+            this parameter was previously hardcoded as 0.
+
     Returns
     -------
     cluster_centers_indices : ndarray of shape (n_clusters,)
@@ -255,12 +260,10 @@ def affinity_propagation(
 
     Notes
     -----
-    For an example usage,
-    see :ref:`sphx_glr_auto_examples_cluster_plot_affinity_propagation.py`.
-    You may also check out,
-    :ref:`sphx_glr_auto_examples_applications_plot_stock_market.py`
+    For an example, see :ref:`examples/cluster/plot_affinity_propagation.py
+    <sphx_glr_auto_examples_cluster_plot_affinity_propagation.py>`.
 
-    When the algorithm does not converge, it will still return an array of
+    When the algorithm does not converge, it will still return a arrays of
     ``cluster_center_indices`` and labels if there are any exemplars/clusters,
     however they may be degenerate and should be used with caution.
 
@@ -275,20 +278,6 @@ def affinity_propagation(
     ----------
     Brendan J. Frey and Delbert Dueck, "Clustering by Passing Messages
     Between Data Points", Science Feb. 2007
-
-    Examples
-    --------
-    >>> import numpy as np
-    >>> from sklearn.cluster import affinity_propagation
-    >>> from sklearn.metrics.pairwise import euclidean_distances
-    >>> X = np.array([[1, 2], [1, 4], [1, 0],
-    ...               [4, 2], [4, 4], [4, 0]])
-    >>> S = -euclidean_distances(X, squared=True)
-    >>> cluster_centers_indices, labels = affinity_propagation(S, random_state=0)
-    >>> cluster_centers_indices
-    array([0, 3])
-    >>> labels
-    array([0, 0, 0, 1, 1, 1])
     """
     estimator = AffinityPropagation(
         damping=damping,
@@ -350,6 +339,9 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
         Use an int for reproducible results across function calls.
         See the :term:`Glossary <random_state>`.
 
+        .. versionadded:: 0.23
+            this parameter was previously hardcoded as 0.
+
     Attributes
     ----------
     cluster_centers_indices_ : ndarray of shape (n_clusters,)
@@ -369,6 +361,8 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -390,10 +384,13 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
 
     Notes
     -----
+    For an example, see :ref:`examples/cluster/plot_affinity_propagation.py
+    <sphx_glr_auto_examples_cluster_plot_affinity_propagation.py>`.
+
     The algorithmic complexity of affinity propagation is quadratic
     in the number of points.
 
-    When the algorithm does not converge, it will still return an array of
+    When the algorithm does not converge, it will still return a arrays of
     ``cluster_center_indices`` and labels if there are any exemplars/clusters,
     however they may be degenerate and should be used with caution.
 
@@ -431,12 +428,6 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
     >>> clustering.cluster_centers_
     array([[1, 2],
            [4, 2]])
-
-    For an example usage,
-    see :ref:`sphx_glr_auto_examples_cluster_plot_affinity_propagation.py`.
-
-    For a comparison of Affinity Propagation with other clustering algorithms, see
-    :ref:`sphx_glr_auto_examples_cluster_plot_cluster_comparison.py`
     """
 
     _parameter_constraints: dict = {
@@ -475,13 +466,9 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
         self.affinity = affinity
         self.random_state = random_state
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.pairwise = self.affinity == "precomputed"
-        tags.input_tags.sparse = self.affinity != "precomputed"
-        return tags
+    def _more_tags(self):
+        return {"pairwise": self.affinity == "precomputed"}
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """Fit the clustering from features, or affinity matrix.
 
@@ -501,11 +488,16 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
         self
             Returns the instance itself.
         """
+        self._validate_params()
+
         if self.affinity == "precomputed":
-            X = validate_data(self, X, copy=self.copy, force_writeable=True)
-            self.affinity_matrix_ = X
+            accept_sparse = False
+        else:
+            accept_sparse = "csr"
+        X = self._validate_data(X, accept_sparse=accept_sparse)
+        if self.affinity == "precomputed":
+            self.affinity_matrix_ = X.copy() if self.copy else X
         else:  # self.affinity == "euclidean"
-            X = validate_data(self, X, accept_sparse="csr")
             self.affinity_matrix_ = -euclidean_distances(X, squared=True)
 
         if self.affinity_matrix_.shape[0] != self.affinity_matrix_.shape[1]:
@@ -518,7 +510,7 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
             preference = np.median(self.affinity_matrix_)
         else:
             preference = self.preference
-        preference = np.asarray(preference)
+        preference = np.array(preference, copy=False)
 
         random_state = check_random_state(self.random_state)
 
@@ -557,7 +549,7 @@ class AffinityPropagation(ClusterMixin, BaseEstimator):
             Cluster labels.
         """
         check_is_fitted(self)
-        X = validate_data(self, X, reset=False, accept_sparse="csr")
+        X = self._validate_data(X, reset=False, accept_sparse="csr")
         if not hasattr(self, "cluster_centers_"):
             raise ValueError(
                 "Predict method is not supported when affinity='precomputed'."

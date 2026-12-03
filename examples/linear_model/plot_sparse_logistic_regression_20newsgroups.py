@@ -20,8 +20,7 @@ traditional (l2-penalised) logistic regression model.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Arthur Mensch
 
 import timeit
 import warnings
@@ -30,10 +29,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sklearn.datasets import fetch_20newsgroups_vectorized
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
-from sklearn.multiclass import OneVsRestClassifier
+from sklearn.exceptions import ConvergenceWarning
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning, module="sklearn")
 t0 = timeit.default_timer()
@@ -78,25 +76,20 @@ for model in models:
             "[model=%s, solver=%s] Number of epochs: %s"
             % (model_params["name"], solver, this_max_iter)
         )
-        clf = LogisticRegression(
-            l1_ratio=1,
+        lr = LogisticRegression(
             solver=solver,
+            multi_class=model,
+            penalty="l1",
             max_iter=this_max_iter,
             random_state=42,
         )
-        if model == "ovr":
-            clf = OneVsRestClassifier(clf)
         t1 = timeit.default_timer()
-        clf.fit(X_train, y_train)
+        lr.fit(X_train, y_train)
         train_time = timeit.default_timer() - t1
 
-        y_pred = clf.predict(X_test)
+        y_pred = lr.predict(X_test)
         accuracy = np.sum(y_pred == y_test) / y_test.shape[0]
-        if model == "ovr":
-            coef = np.concatenate([est.coef_ for est in clf.estimators_])
-        else:
-            coef = clf.coef_
-        density = np.mean(coef != 0, axis=1) * 100
+        density = np.mean(lr.coef_ != 0, axis=1) * 100
         accuracies.append(accuracy)
         densities.append(density)
         times.append(train_time)

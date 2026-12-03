@@ -1,20 +1,21 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
+from abc import ABC
+from abc import abstractmethod
+from collections.abc import Iterable
 import functools
 import math
+from inspect import signature
+from numbers import Integral
+from numbers import Real
 import operator
 import re
-from abc import ABC, abstractmethod
-from collections.abc import Iterable
-from inspect import signature
-from numbers import Integral, Real
+import warnings
 
 import numpy as np
-from scipy.sparse import csr_array, issparse
+from scipy.sparse import issparse
+from scipy.sparse import csr_matrix
 
-from sklearn._config import config_context, get_config
-from sklearn.utils.validation import _is_arraylike_not_scalar
+from .._config import get_config, config_context
+from .validation import _is_arraylike_not_scalar
 
 
 class InvalidParameterError(ValueError, TypeError):
@@ -48,7 +49,6 @@ def validate_parameter_constraints(parameter_constraints, params, caller_name):
         - the string "boolean"
         - the string "verbose"
         - the string "cv_object"
-        - the string "nan"
         - a MissingValues object representing markers for missing values
         - a HasMethods object, representing method(s) an object must have
         - a Hidden object, representing a constraint not meant to be exposed to the user
@@ -140,14 +140,10 @@ def make_constraint(constraint):
         constraint = make_constraint(constraint.constraint)
         constraint.hidden = True
         return constraint
-    if (isinstance(constraint, str) and constraint == "nan") or (
-        isinstance(constraint, float) and np.isnan(constraint)
-    ):
-        return _NanConstraint()
     raise ValueError(f"Unknown constraint type: {constraint}")
 
 
-def validate_params(parameter_constraints, *, prefer_skip_nested_validation):
+def validate_params(parameter_constraints, *, prefer_skip_nested_validation=False):
     """Decorator to validate types and values of functions and methods.
 
     Parameters
@@ -159,7 +155,7 @@ def validate_params(parameter_constraints, *, prefer_skip_nested_validation):
         Note that the *args and **kwargs parameters are not validated and must not be
         present in the parameter_constraints dictionary.
 
-    prefer_skip_nested_validation : bool
+    prefer_skip_nested_validation : bool, default=False
         If True, the validation of parameters of inner estimators or functions
         called by the decorated function will be skipped.
 
@@ -318,9 +314,7 @@ class _NanConstraint(_Constraint):
     """Constraint representing the indicator `np.nan`."""
 
     def is_satisfied_by(self, val):
-        return (
-            not isinstance(val, Integral) and isinstance(val, Real) and math.isnan(val)
-        )
+        return isinstance(val, Real) and math.isnan(val)
 
     def __str__(self):
         return "numpy.nan"
@@ -484,7 +478,7 @@ class Interval(_Constraint):
             )
 
     def __contains__(self, val):
-        if not isinstance(val, Integral) and np.isnan(val):
+        if np.isnan(val):
             return False
 
         left_cmp = operator.lt if self.closed in ("left", "both") else operator.le
@@ -541,7 +535,7 @@ class _SparseMatrices(_Constraint):
         return issparse(val)
 
     def __str__(self):
-        return "a sparse array or matrix"
+        return "a sparse matrix"
 
 
 class _Callables(_Constraint):
@@ -583,7 +577,7 @@ class _Booleans(_Constraint):
     """Constraint representing boolean likes.
 
     Convenience class for
-    [bool, np.bool_]
+    [bool, np.bool_, Integral (deprecated)]
     """
 
     def __init__(self):
@@ -591,9 +585,20 @@ class _Booleans(_Constraint):
         self._constraints = [
             _InstancesOf(bool),
             _InstancesOf(np.bool_),
+            _InstancesOf(Integral),
         ]
 
     def is_satisfied_by(self, val):
+        # TODO(1.4) remove support for Integral.
+        if isinstance(val, Integral) and not isinstance(val, bool):
+            warnings.warn(
+                (
+                    "Passing an int for a boolean parameter is deprecated in version"
+                    " 1.2 and won't be supported anymore in version 1.4."
+                ),
+                FutureWarning,
+            )
+
         return any(c.is_satisfied_by(val) for c in self._constraints)
 
     def __str__(self):
@@ -685,10 +690,7 @@ class HasMethods(_Constraint):
         The method(s) that the object is expected to expose.
     """
 
-    @validate_params(
-        {"methods": [str, list]},
-        prefer_skip_nested_validation=True,
-    )
+    @validate_params({"methods": [str, list]})
     def __init__(self, methods):
         super().__init__()
         if isinstance(methods, str):
@@ -844,7 +846,7 @@ def generate_valid_param(constraint):
         return np.array([1, 2, 3])
 
     if isinstance(constraint, _SparseMatrices):
-        return csr_array([[0, 1], [1, 0]])
+        return csr_matrix([[0, 1], [1, 0]])
 
     if isinstance(constraint, _RandomStates):
         return np.random.RandomState(42)

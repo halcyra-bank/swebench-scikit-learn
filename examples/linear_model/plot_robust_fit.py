@@ -5,7 +5,7 @@ Robust linear estimator fitting
 Here a sine function is fit with a polynomial of order 3, for values
 close to zero.
 
-Robust fitting is demonstrated in different situations:
+Robust fitting is demoed in different situations:
 
 - No measurement errors, only modelling errors (fitting a sine with a
   polynomial)
@@ -30,21 +30,18 @@ What we can see that:
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import numpy as np
 from matplotlib import pyplot as plt
+import numpy as np
 
 from sklearn.linear_model import (
-    HuberRegressor,
     LinearRegression,
-    RANSACRegressor,
     TheilSenRegressor,
+    RANSACRegressor,
+    HuberRegressor,
 )
 from sklearn.metrics import mean_squared_error
-from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import PolynomialFeatures
+from sklearn.pipeline import make_pipeline
 
 np.random.seed(42)
 

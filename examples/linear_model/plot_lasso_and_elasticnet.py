@@ -5,11 +5,11 @@ L1-based models for Sparse Signals
 
 The present example compares three l1-based regression models on a synthetic
 signal obtained from sparse and correlated features that are further corrupted
-with additive Gaussian noise:
+with additive gaussian noise:
 
-- a :ref:`lasso`;
-- an :ref:`automatic_relevance_determination`;
-- an :ref:`elastic_net`.
+ - a :ref:`lasso`;
+ - an :ref:`automatic_relevance_determination`;
+ - an :ref:`elastic_net`.
 
 It is known that the Lasso estimates turn to be close to the model selection
 estimates when the data dimensions grow, given that the irrelevant variables are
@@ -21,8 +21,7 @@ score, the fitting time and the sparsity of the estimated coefficients when
 compared with the ground-truth.
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Arturo Amor <david-arturo.amor-quiroz@inria.fr>
 
 # %%
 # Generate synthetic dataset
@@ -65,7 +64,7 @@ freqs[:n_informative]
 
 # %%
 # A random phase is introduced using :func:`numpy.random.random_sample`
-# and some Gaussian noise (implemented by :func:`numpy.random.normal`)
+# and some gaussian noise (implemented by :func:`numpy.random.normal`)
 # is added to both the features and the target.
 
 for i in range(n_features):
@@ -113,10 +112,9 @@ X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.5, shuffle
 # :class:`~sklearn.model_selection.TimeSeriesSplit` cross-validation strategy to a
 # :class:`~sklearn.linear_model.LassoCV`. To keep the example simple and fast to
 # execute, we directly set the optimal value for alpha here.
-from time import time
-
 from sklearn.linear_model import Lasso
 from sklearn.metrics import r2_score
+from time import time
 
 t0 = time()
 lasso = Lasso(alpha=0.14).fit(X_train, y_train)
@@ -130,9 +128,9 @@ print(f"Lasso r^2 on test data : {r2_score_lasso:.3f}")
 # Automatic Relevance Determination (ARD)
 # ---------------------------------------
 #
-# An ARD regression is the Bayesian version of the Lasso. It can produce
+# An ARD regression is the bayesian version of the Lasso. It can produce
 # interval estimates for all of the parameters, including the error variance, if
-# required. It is a suitable option when the signals have Gaussian noise. See
+# required. It is a suitable option when the signals have gaussian noise. See
 # the example :ref:`sphx_glr_auto_examples_linear_model_plot_ard.py` for a
 # comparison of :class:`~sklearn.linear_model.ARDRegression` and
 # :class:`~sklearn.linear_model.BayesianRidge` regressors.
@@ -153,7 +151,7 @@ print(f"ARD r^2 on test data : {r2_score_ard:.3f}")
 #
 # :class:`~sklearn.linear_model.ElasticNet` is a middle ground between
 # :class:`~sklearn.linear_model.Lasso` and :class:`~sklearn.linear_model.Ridge`,
-# as it combines an L1 and an L2-penalty. The amount of regularization is
+# as it combines a L1 and a L2-penalty. The amount of regularization is
 # controlled by the two hyperparameters `l1_ratio` and `alpha`. For `l1_ratio =
 # 0` the penalty is pure L2 and the model is equivalent to a
 # :class:`~sklearn.linear_model.Ridge`. Similarly, `l1_ratio = 1` is a pure L1
@@ -183,8 +181,8 @@ print(f"ElasticNet r^2 on test data : {r2_score_enet:.3f}")
 # and estimated coefficients of the respective linear models.
 
 import matplotlib.pyplot as plt
-import pandas as pd
 import seaborn as sns
+import pandas as pd
 from matplotlib.colors import SymLogNorm
 
 df = pd.DataFrame(
@@ -237,13 +235,13 @@ plt.tight_layout()
 # less sparse model than a pure :class:`~sklearn.linear_model.Lasso` and may
 # capture non-predictive features as well.
 #
-# :class:`~sklearn.linear_model.ARDRegression` is better when handling Gaussian
+# :class:`~sklearn.linear_model.ARDRegression` is better when handling gaussian
 # noise, but is still unable to handle correlated features and requires a larger
 # amount of time due to fitting a prior.
 #
 # References
 # ----------
 #
-# .. [1] :doi:`"Lasso-type recovery of sparse representations for
+#   .. [1] :doi:`"Lasso-type recovery of sparse representations for
 #    high-dimensional data" N. Meinshausen, B. Yu - The Annals of Statistics
-#    2009, Vol. 37, No. 1, 246-270 <10.1214/07-AOS582>`
+#    2009, Vol. 37, No. 1, 246–270 <10.1214/07-AOS582>`

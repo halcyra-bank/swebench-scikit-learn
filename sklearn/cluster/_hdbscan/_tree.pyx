@@ -1,7 +1,7 @@
 # Tree handling (condensing, finding stable clusters) for hdbscan
-
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Leland McInnes
+# Copyright (c) 2015, Leland McInnes
+# All rights reserved.
 
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions are met:
@@ -35,11 +35,6 @@ from libc.math cimport isinf
 import cython
 
 import numpy as np
-
-cnp.import_array()
-
-cdef extern from "numpy/arrayobject.h":
-    intp_t * PyArray_SHAPE(cnp.PyArrayObject *)
 
 cdef cnp.float64_t INFTY = np.inf
 cdef cnp.intp_t NOISE = -1
@@ -135,7 +130,7 @@ cpdef cnp.ndarray[CONDENSED_t, ndim=1, mode='c'] _condense_tree(
         A single linkage hierarchy in scipy.cluster.hierarchy format.
 
     min_cluster_size : int, optional (default 10)
-        The minimum size of clusters to consider. Clusters smaller than this
+        The minimum size of clusters to consider. Clusters smaler than this
         are pruned from the tree.
 
     Returns
@@ -184,7 +179,7 @@ cpdef cnp.ndarray[CONDENSED_t, ndim=1, mode='c'] _condense_tree(
             left_count = 1
 
         if right >= n_samples:
-            right_count = hierarchy[right - n_samples].cluster_size
+            right_count = <cnp.intp_t> hierarchy[right - n_samples].cluster_size
         else:
             right_count = 1
 
@@ -245,26 +240,25 @@ cdef dict _compute_stability(
         cnp.float64_t[::1] result, births
         cnp.intp_t[:] parents = condensed_tree['parent']
 
-        cnp.intp_t parent, cluster_size, result_index, idx
+        cnp.intp_t parent, cluster_size, result_index
         cnp.float64_t lambda_val
         CONDENSED_t condensed_node
+        cnp.float64_t[:, :] result_pre_dict
         cnp.intp_t largest_child = condensed_tree['child'].max()
         cnp.intp_t smallest_cluster = np.min(parents)
         cnp.intp_t num_clusters = np.max(parents) - smallest_cluster + 1
-        dict stability_dict = {}
 
     largest_child = max(largest_child, smallest_cluster)
     births = np.full(largest_child + 1, np.nan, dtype=np.float64)
 
-    for idx in range(PyArray_SHAPE(<cnp.PyArrayObject*> condensed_tree)[0]):
-        condensed_node = condensed_tree[idx]
+    births = np.full(largest_child + 1, np.nan, dtype=np.float64)
+    for condensed_node in condensed_tree:
         births[condensed_node.child] = condensed_node.value
 
     births[smallest_cluster] = 0.0
 
     result = np.zeros(num_clusters, dtype=np.float64)
-    for idx in range(PyArray_SHAPE(<cnp.PyArrayObject*> condensed_tree)[0]):
-        condensed_node = condensed_tree[idx]
+    for condensed_node in condensed_tree:
         parent = condensed_node.parent
         lambda_val = condensed_node.value
         cluster_size = condensed_node.cluster_size
@@ -272,10 +266,14 @@ cdef dict _compute_stability(
         result_index = parent - smallest_cluster
         result[result_index] += (lambda_val - births[parent]) * cluster_size
 
-    for idx in range(num_clusters):
-        stability_dict[idx + smallest_cluster] = result[idx]
+    result_pre_dict = np.vstack(
+        (
+            np.arange(smallest_cluster, np.max(parents) + 1),
+            result
+        )
+    ).T
 
-    return stability_dict
+    return dict(result_pre_dict)
 
 
 cdef list bfs_from_cluster_tree(
@@ -783,7 +781,7 @@ cdef tuple _get_clusters(
             else:
                 is_cluster[c] = False
 
-    clusters = {c for c in is_cluster if is_cluster[c]}
+    clusters = set([c for c in is_cluster if is_cluster[c]])
     cluster_map = {c: n for n, c in enumerate(sorted(list(clusters)))}
     reverse_cluster_map = {n: c for c, n in cluster_map.items()}
 

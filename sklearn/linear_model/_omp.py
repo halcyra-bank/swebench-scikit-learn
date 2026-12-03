@@ -1,32 +1,25 @@
-"""Orthogonal matching pursuit algorithms"""
+"""Orthogonal matching pursuit algorithms
+"""
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Vlad Niculae
+#
+# License: BSD 3 clause
 
 import warnings
 from math import sqrt
-from numbers import Integral, Real
 
+from numbers import Integral, Real
 import numpy as np
 from scipy import linalg
 from scipy.linalg.lapack import get_lapack_funcs
 
-from sklearn.base import RegressorMixin, _fit_context
-from sklearn.exceptions import ConvergenceWarning
-from sklearn.linear_model._base import LinearModel, MultiOutputLinearModel, _pre_fit
-from sklearn.model_selection import check_cv
-from sklearn.utils import as_float_array, check_array
-from sklearn.utils._param_validation import Interval, StrOptions, validate_params
-from sklearn.utils.metadata_routing import (
-    MetadataRouter,
-    MethodMapping,
-    _manual_routing,
-    _raise_for_params,
-    _routing_enabled,
-    process_routing,
-)
-from sklearn.utils.parallel import Parallel, delayed
-from sklearn.utils.validation import FLOAT_DTYPES, validate_data
+from ._base import LinearModel, _pre_fit, _deprecate_normalize
+from ..base import RegressorMixin, MultiOutputMixin
+from ..utils import as_float_array, check_array
+from ..utils.parallel import delayed, Parallel
+from ..utils._param_validation import Hidden, Interval, StrOptions
+from ..utils._param_validation import validate_params
+from ..model_selection import check_cv
 
 premature = (
     "Orthogonal matching pursuit ended prematurely due to linear"
@@ -104,7 +97,7 @@ def _cholesky_omp(X, y, n_nonzero_coefs, tol=None, copy_X=True, return_path=Fals
         lam = np.argmax(np.abs(np.dot(X.T, residual)))
         if lam < n_active or alpha[lam] ** 2 < min_float:
             # atom already selected or inner product too small
-            warnings.warn(premature, ConvergenceWarning, stacklevel=2)
+            warnings.warn(premature, RuntimeWarning, stacklevel=2)
             break
 
         if n_active > 0:
@@ -121,7 +114,7 @@ def _cholesky_omp(X, y, n_nonzero_coefs, tol=None, copy_X=True, return_path=Fals
             v = nrm2(L[n_active, :n_active]) ** 2
             Lkk = linalg.norm(X[:, lam]) ** 2 - v
             if Lkk <= min_float:  # selected atoms are dependent
-                warnings.warn(premature, ConvergenceWarning, stacklevel=2)
+                warnings.warn(premature, RuntimeWarning, stacklevel=2)
                 break
             L[n_active, n_active] = sqrt(Lkk)
         else:
@@ -240,7 +233,7 @@ def _gram_omp(
         lam = np.argmax(np.abs(alpha))
         if lam < n_active or alpha[lam] ** 2 < min_float:
             # selected same atom twice, or inner product too small
-            warnings.warn(premature, ConvergenceWarning, stacklevel=3)
+            warnings.warn(premature, RuntimeWarning, stacklevel=3)
             break
         if n_active > 0:
             L[n_active, :n_active] = Gram[lam, :n_active]
@@ -255,7 +248,7 @@ def _gram_omp(
             v = nrm2(L[n_active, :n_active]) ** 2
             Lkk = Gram[lam, lam] - v
             if Lkk <= min_float:  # selected atoms are dependent
-                warnings.warn(premature, ConvergenceWarning, stacklevel=3)
+                warnings.warn(premature, RuntimeWarning, stacklevel=3)
                 break
             L[n_active, n_active] = sqrt(Lkk)
         else:
@@ -299,8 +292,7 @@ def _gram_omp(
         "copy_X": ["boolean"],
         "return_path": ["boolean"],
         "return_n_iter": ["boolean"],
-    },
-    prefer_skip_nested_validation=True,
+    }
 )
 def orthogonal_mp(
     X,
@@ -315,20 +307,15 @@ def orthogonal_mp(
 ):
     r"""Orthogonal Matching Pursuit (OMP).
 
-    Solves `n_targets` Orthogonal Matching Pursuit problems.
-    Each instance of the problem fits a linear model with constraints
-    imposed on the number of non-zero coefficients
-    (i.e. the :math:`\\ell_0` pseudo-norm) using `n_nonzero_coefs`:
+    Solves n_targets Orthogonal Matching Pursuit problems.
+    An instance of the problem has the form:
 
-    .. math::
-        \underset{w}{\operatorname{arg\,min\,}} ||y - Xw||^2_2
-            \text{ subject to } ||w||_0 \leq n_{\text{nonzero_coefs}}
+    When parametrized by the number of non-zero coefficients using
+    `n_nonzero_coefs`:
+    argmin ||y - X\gamma||^2 subject to ||\gamma||_0 <= n_{nonzero coefs}
 
     When parametrized by error using the parameter `tol`:
-
-    .. math::
-        \underset{w}{\operatorname{arg\,min\,}} ||w||_0
-            \text{ subject to } ||y - Xw||^2_2 \leq tol
+    argmin ||\gamma||_0 subject to ||y - X\gamma||^2 <= tol
 
     Read more in the :ref:`User Guide <omp>`.
 
@@ -341,11 +328,11 @@ def orthogonal_mp(
         Input targets.
 
     n_nonzero_coefs : int, default=None
-        Maximum number of non-zero entries in the solution. If None (by
+        Desired number of non-zero entries in the solution. If None (by
         default) this value is set to 10% of n_features.
 
     tol : float, default=None
-        Maximum squared norm of the residual. If not None, overrides n_nonzero_coefs.
+        Maximum norm of the residual. If not None, overrides n_nonzero_coefs.
 
     precompute : 'auto' or bool, default=False
         Whether to perform precomputations. Improves performance when n_targets
@@ -394,17 +381,6 @@ def orthogonal_mp(
     M., Efficient Implementation of the K-SVD Algorithm using Batch Orthogonal
     Matching Pursuit Technical Report - CS Technion, April 2008.
     https://www.cs.technion.ac.il/~ronrubin/Publications/KSVD-OMP-v2.pdf
-
-    Examples
-    --------
-    >>> from sklearn.datasets import make_regression
-    >>> from sklearn.linear_model import orthogonal_mp
-    >>> X, y = make_regression(noise=4, random_state=0)
-    >>> coef = orthogonal_mp(X, y)
-    >>> coef.shape
-    (100,)
-    >>> X[:1,] @ coef
-    array([-78.68])
     """
     X = check_array(X, order="F", copy=copy_X)
     copy_X = False
@@ -471,20 +447,6 @@ def orthogonal_mp(
         return np.squeeze(coef)
 
 
-@validate_params(
-    {
-        "Gram": ["array-like"],
-        "Xy": ["array-like"],
-        "n_nonzero_coefs": [Interval(Integral, 0, None, closed="neither"), None],
-        "tol": [Interval(Real, 0, None, closed="left"), None],
-        "norms_squared": ["array-like", None],
-        "copy_Gram": ["boolean"],
-        "copy_Xy": ["boolean"],
-        "return_path": ["boolean"],
-        "return_n_iter": ["boolean"],
-    },
-    prefer_skip_nested_validation=True,
-)
 def orthogonal_mp_gram(
     Gram,
     Xy,
@@ -499,45 +461,37 @@ def orthogonal_mp_gram(
 ):
     """Gram Orthogonal Matching Pursuit (OMP).
 
-    Solves `n_targets` Orthogonal Matching Pursuit problems using only
-    the precomputed Gram matrix ``X.T * X`` and the product ``X.T * y``.
-    This implementation efficiently computes the solution using the
-    Cholesky decomposition.
-
-    Each instance of the problem fits a linear model with constraints
-    imposed on the number of non-zero coefficients (i.e. the
-    :math:`\\ell_0` pseudo-norm) using `n_nonzero_coefs` or
-    on the error using the parameter `tol`.
+    Solves n_targets Orthogonal Matching Pursuit problems using only
+    the Gram matrix X.T * X and the product X.T * y.
 
     Read more in the :ref:`User Guide <omp>`.
 
     Parameters
     ----------
-    Gram : array-like of shape (n_features, n_features)
-        Gram matrix of the input data: `X.T * X`.
+    Gram : ndarray of shape (n_features, n_features)
+        Gram matrix of the input data: X.T * X.
 
-    Xy : array-like of shape (n_features,) or (n_features, n_targets)
-        Input targets multiplied by `X`: `X.T * y`.
+    Xy : ndarray of shape (n_features,) or (n_features, n_targets)
+        Input targets multiplied by X: X.T * y.
 
     n_nonzero_coefs : int, default=None
-        Maximum number of non-zero entries in the solution. If `None` (by
+        Desired number of non-zero entries in the solution. If None (by
         default) this value is set to 10% of n_features.
 
     tol : float, default=None
-        Maximum squared norm of the residual. If not `None`,
-        overrides `n_nonzero_coefs`.
+        Maximum norm of the residual. If not None, overrides n_nonzero_coefs.
 
     norms_squared : array-like of shape (n_targets,), default=None
-        Squared L2 norms of the lines of `y`. Required if `tol` is not None.
+        Squared L2 norms of the lines of y. Required if tol is not None.
 
     copy_Gram : bool, default=True
-        Whether the gram matrix must be copied by the algorithm. A `False`
+        Whether the gram matrix must be copied by the algorithm. A false
         value is only helpful if it is already Fortran-ordered, otherwise a
         copy is made anyway.
 
     copy_Xy : bool, default=True
-        Whether the covariance vector `Xy` must be copied by the algorithm.
-        If `False`, it may be overwritten.
+        Whether the covariance vector Xy must be copied by the algorithm.
+        If False, it may be overwritten.
 
     return_path : bool, default=False
         Whether to return every value of the nonzero coefficients along the
@@ -551,11 +505,11 @@ def orthogonal_mp_gram(
     coef : ndarray of shape (n_features,) or (n_features, n_targets)
         Coefficients of the OMP solution. If `return_path=True`, this contains
         the whole coefficient path. In this case its shape is
-        `(n_features, n_features)` or `(n_features, n_targets, n_features)` and
+        (n_features, n_features) or (n_features, n_targets, n_features) and
         iterating over the last axis yields coefficients in increasing order
         of active features.
 
-    n_iters : list or int
+    n_iters : array-like or int
         Number of active features across every target. Returned only if
         `return_n_iter` is set to True.
 
@@ -579,17 +533,6 @@ def orthogonal_mp_gram(
     M., Efficient Implementation of the K-SVD Algorithm using Batch Orthogonal
     Matching Pursuit Technical Report - CS Technion, April 2008.
     https://www.cs.technion.ac.il/~ronrubin/Publications/KSVD-OMP-v2.pdf
-
-    Examples
-    --------
-    >>> from sklearn.datasets import make_regression
-    >>> from sklearn.linear_model import orthogonal_mp_gram
-    >>> X, y = make_regression(noise=4, random_state=0)
-    >>> coef = orthogonal_mp_gram(X.T @ X, X.T @ y)
-    >>> coef.shape
-    (100,)
-    >>> X[:1,] @ coef
-    array([-78.68])
     """
     Gram = check_array(Gram, order="F", copy=copy_Gram)
     Xy = np.asarray(Xy)
@@ -656,43 +599,44 @@ def orthogonal_mp_gram(
         return np.squeeze(coef)
 
 
-class OrthogonalMatchingPursuit(RegressorMixin, MultiOutputLinearModel):
+class OrthogonalMatchingPursuit(MultiOutputMixin, RegressorMixin, LinearModel):
     """Orthogonal Matching Pursuit model (OMP).
-
-    Fits a linear model with constraints imposed on the number of non-zero coefficients
-    (i.e. the :math:`\\ell_0` pseudo-norm) using `n_nonzero_coefs`:
-
-    .. math::
-        \\underset{w}{\\operatorname{arg\\,min\\,}} ||y - Xw||^2_2
-            \\text{ subject to } ||w||_0 \\leq n_{\\text{nonzero_coefs}}
-
-    When parametrized by error using the parameter `tol`:
-
-    .. math::
-        \\underset{w}{\\operatorname{arg\\,min\\,}} ||w||_0
-            \\text{ subject to } ||y - Xw||^2_2 \\leq tol
 
     Read more in the :ref:`User Guide <omp>`.
 
     Parameters
     ----------
     n_nonzero_coefs : int, default=None
-        Maximum number of non-zero entries in the solution. Ignored if `tol` is set.
-        When `None` and `tol` is also `None`, this value is either set to 10% of
-        `n_features` or 1, whichever is greater.
+        Desired number of non-zero entries in the solution. If None (by
+        default) this value is set to 10% of n_features.
 
     tol : float, default=None
-        Maximum squared norm of the residual. If not None, overrides n_nonzero_coefs.
+        Maximum norm of the residual. If not None, overrides n_nonzero_coefs.
 
     fit_intercept : bool, default=True
         Whether to calculate the intercept for this model. If set
         to false, no intercept will be used in calculations
         (i.e. data is expected to be centered).
 
+    normalize : bool, default=False
+        This parameter is ignored when ``fit_intercept`` is set to False.
+        If True, the regressors X will be normalized before regression by
+        subtracting the mean and dividing by the l2-norm.
+        If you wish to standardize, please use
+        :class:`~sklearn.preprocessing.StandardScaler` before calling ``fit``
+        on an estimator with ``normalize=False``.
+
+        .. versionchanged:: 1.2
+           default changed from True to False in 1.2.
+
+        .. deprecated:: 1.2
+            ``normalize`` was deprecated in version 1.2 and will be removed in 1.4.
+
     precompute : 'auto' or bool, default='auto'
         Whether to use a precomputed Gram and Xy matrix to speed up
         calculations. Improves performance when :term:`n_targets` or
-        :term:`n_samples` is very large.
+        :term:`n_samples` is very large. Note that if you already have such
+        matrices, you can pass them directly to the fit method.
 
     Attributes
     ----------
@@ -705,13 +649,15 @@ class OrthogonalMatchingPursuit(RegressorMixin, MultiOutputLinearModel):
     n_iter_ : int or array-like
         Number of active features across every target.
 
-    n_nonzero_coefs_ : int or None
-        The number of non-zero coefficients in the solution or `None` when `tol` is
-        set. If `n_nonzero_coefs` is None and `tol` is None this value is either set
+    n_nonzero_coefs_ : int
+        The number of non-zero coefficients in the solution. If
+        `n_nonzero_coefs` is None and `tol` is None this value is either set
         to 10% of `n_features` or 1, whichever is greater.
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -751,15 +697,16 @@ class OrthogonalMatchingPursuit(RegressorMixin, MultiOutputLinearModel):
     >>> X, y = make_regression(noise=4, random_state=0)
     >>> reg = OrthogonalMatchingPursuit().fit(X, y)
     >>> reg.score(X, y)
-    0.9991
+    0.9991...
     >>> reg.predict(X[:1,])
-    array([-78.3854])
+    array([-78.3854...])
     """
 
     _parameter_constraints: dict = {
         "n_nonzero_coefs": [Interval(Integral, 1, None, closed="left"), None],
         "tol": [Interval(Real, 0, None, closed="left"), None],
         "fit_intercept": ["boolean"],
+        "normalize": ["boolean", Hidden(StrOptions({"deprecated"}))],
         "precompute": [StrOptions({"auto"}), "boolean"],
     }
 
@@ -769,14 +716,15 @@ class OrthogonalMatchingPursuit(RegressorMixin, MultiOutputLinearModel):
         n_nonzero_coefs=None,
         tol=None,
         fit_intercept=True,
+        normalize="deprecated",
         precompute="auto",
     ):
         self.n_nonzero_coefs = n_nonzero_coefs
         self.tol = tol
         self.fit_intercept = fit_intercept
+        self.normalize = normalize
         self.precompute = precompute
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y):
         """Fit the model using X, y as training data.
 
@@ -793,19 +741,17 @@ class OrthogonalMatchingPursuit(RegressorMixin, MultiOutputLinearModel):
         self : object
             Returns an instance of self.
         """
-        X, y = validate_data(
-            self, X, y, multi_output=True, y_numeric=True, dtype=FLOAT_DTYPES
+        self._validate_params()
+
+        _normalize = _deprecate_normalize(
+            self.normalize, estimator_name=self.__class__.__name__
         )
+
+        X, y = self._validate_data(X, y, multi_output=True, y_numeric=True)
         n_features = X.shape[1]
 
         X, y, X_offset, y_offset, X_scale, Gram, Xy = _pre_fit(
-            X,
-            y,
-            None,
-            self.precompute,
-            self.fit_intercept,
-            copy=True,
-            check_gram=False,
+            X, y, None, self.precompute, _normalize, self.fit_intercept, copy=True
         )
 
         if y.ndim == 1:
@@ -815,8 +761,6 @@ class OrthogonalMatchingPursuit(RegressorMixin, MultiOutputLinearModel):
             # default for n_nonzero_coefs is 0.1 * n_features
             # but at least one.
             self.n_nonzero_coefs_ = max(int(0.1 * n_features), 1)
-        elif self.tol is not None:
-            self.n_nonzero_coefs_ = None
         else:
             self.n_nonzero_coefs_ = self.n_nonzero_coefs
 
@@ -855,6 +799,7 @@ def _omp_path_residues(
     y_test,
     copy=True,
     fit_intercept=True,
+    normalize=False,
     max_iter=100,
 ):
     """Compute the residues on left-out data for a full LARS path.
@@ -882,6 +827,20 @@ def _omp_path_residues(
         to false, no intercept will be used in calculations
         (i.e. data is expected to be centered).
 
+    normalize : bool, default=False
+        This parameter is ignored when ``fit_intercept`` is set to False.
+        If True, the regressors X will be normalized before regression by
+        subtracting the mean and dividing by the l2-norm.
+        If you wish to standardize, please use
+        :class:`~sklearn.preprocessing.StandardScaler` before calling ``fit``
+        on an estimator with ``normalize=False``.
+
+        .. versionchanged:: 1.2
+           default changed from True to False in 1.2.
+
+        .. deprecated:: 1.2
+            ``normalize`` was deprecated in version 1.2 and will be removed in 1.4.
+
     max_iter : int, default=100
         Maximum numbers of iterations to perform, therefore maximum features
         to include. 100 by default.
@@ -908,6 +867,11 @@ def _omp_path_residues(
         y_test = as_float_array(y_test, copy=False)
         y_test -= y_mean
 
+    if normalize:
+        norms = np.sqrt(np.sum(X_train**2, axis=0))
+        nonzeros = np.flatnonzero(norms)
+        X_train[:, nonzeros] /= norms[nonzeros]
+
     coefs = orthogonal_mp(
         X_train,
         y_train,
@@ -919,6 +883,8 @@ def _omp_path_residues(
     )
     if coefs.ndim == 1:
         coefs = coefs[:, np.newaxis]
+    if normalize:
+        coefs[nonzeros] /= norms[nonzeros][:, np.newaxis]
 
     return np.dot(coefs.T, X_test.T) - y_test
 
@@ -942,6 +908,20 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
         to false, no intercept will be used in calculations
         (i.e. data is expected to be centered).
 
+    normalize : bool, default=False
+        This parameter is ignored when ``fit_intercept`` is set to False.
+        If True, the regressors X will be normalized before regression by
+        subtracting the mean and dividing by the l2-norm.
+        If you wish to standardize, please use
+        :class:`~sklearn.preprocessing.StandardScaler` before calling ``fit``
+        on an estimator with ``normalize=False``.
+
+        .. versionchanged:: 1.2
+           default changed from True to False in 1.2.
+
+        .. deprecated:: 1.2
+            ``normalize`` was deprecated in version 1.2 and will be removed in 1.4.
+
     max_iter : int, default=None
         Maximum numbers of iterations to perform, therefore maximum features
         to include. 10% of ``n_features`` but at least 5 if available.
@@ -951,14 +931,17 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
         Possible inputs for cv are:
 
         - None, to use the default 5-fold cross-validation,
-        - integer, to specify the number of folds,
+        - integer, to specify the number of folds.
         - :term:`CV splitter`,
-        - an iterable yielding (train, test) splits as arrays of indices.
+        - An iterable yielding (train, test) splits as arrays of indices.
 
-        For integer/None inputs, :class:`~sklearn.model_selection.KFold` is used.
+        For integer/None inputs, :class:`KFold` is used.
 
         Refer :ref:`User Guide <cross_validation>` for the various
         cross-validation strategies that can be used here.
+
+        .. versionchanged:: 0.22
+            ``cv`` default value if None changed from 3-fold to 5-fold.
 
     n_jobs : int, default=None
         Number of CPUs to use during the cross validation.
@@ -987,6 +970,8 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -1021,16 +1006,17 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
     ...                        noise=4, random_state=0)
     >>> reg = OrthogonalMatchingPursuitCV(cv=5).fit(X, y)
     >>> reg.score(X, y)
-    0.9991
+    0.9991...
     >>> reg.n_nonzero_coefs_
-    np.int64(10)
+    10
     >>> reg.predict(X[:1,])
-    array([-78.3854])
+    array([-78.3854...])
     """
 
     _parameter_constraints: dict = {
         "copy": ["boolean"],
         "fit_intercept": ["boolean"],
+        "normalize": ["boolean", Hidden(StrOptions({"deprecated"}))],
         "max_iter": [Interval(Integral, 0, None, closed="left"), None],
         "cv": ["cv_object"],
         "n_jobs": [Integral, None],
@@ -1042,6 +1028,7 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
         *,
         copy=True,
         fit_intercept=True,
+        normalize="deprecated",
         max_iter=None,
         cv=None,
         n_jobs=None,
@@ -1049,13 +1036,13 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
     ):
         self.copy = copy
         self.fit_intercept = fit_intercept
+        self.normalize = normalize
         self.max_iter = max_iter
         self.cv = cv
         self.n_jobs = n_jobs
         self.verbose = verbose
 
-    @_fit_context(prefer_skip_nested_validation=True)
-    def fit(self, X, y, **fit_params):
+    def fit(self, X, y):
         """Fit the model using X, y as training data.
 
         Parameters
@@ -1066,31 +1053,20 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
         y : array-like of shape (n_samples,)
             Target values. Will be cast to X's dtype if necessary.
 
-        **fit_params : dict
-            Parameters to pass to the underlying splitter.
-
-            .. versionadded:: 1.4
-                Only available if `enable_metadata_routing=True`,
-                which can be set by using
-                ``sklearn.set_config(enable_metadata_routing=True)``.
-                See :ref:`Metadata Routing User Guide <metadata_routing>` for
-                more details.
-
         Returns
         -------
         self : object
             Returns an instance of self.
         """
-        _raise_for_params(fit_params, self, "fit")
+        self._validate_params()
 
-        X, y = validate_data(self, X, y, y_numeric=True, ensure_min_features=2)
-        X = as_float_array(X, copy=False, ensure_all_finite=False)
+        _normalize = _deprecate_normalize(
+            self.normalize, estimator_name=self.__class__.__name__
+        )
+
+        X, y = self._validate_data(X, y, y_numeric=True, ensure_min_features=2)
+        X = as_float_array(X, copy=False, force_all_finite=False)
         cv = check_cv(self.cv, classifier=False)
-        if _routing_enabled():
-            routed_params = process_routing(self, "fit", **fit_params)
-        else:
-            # TODO(SLEP6): remove when metadata routing cannot be disabled.
-            routed_params = _manual_routing({"splitter": {}})
         max_iter = (
             min(max(int(0.1 * X.shape[1]), 5), X.shape[1])
             if not self.max_iter
@@ -1104,9 +1080,10 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
                 y[test],
                 self.copy,
                 self.fit_intercept,
+                _normalize,
                 max_iter,
             )
-            for train, test in cv.split(X, **routed_params.splitter.split)
+            for train, test in cv.split(X)
         )
 
         min_early_stop = min(fold.shape[0] for fold in cv_paths)
@@ -1118,30 +1095,15 @@ class OrthogonalMatchingPursuitCV(RegressorMixin, LinearModel):
         omp = OrthogonalMatchingPursuit(
             n_nonzero_coefs=best_n_nonzero_coefs,
             fit_intercept=self.fit_intercept,
-        ).fit(X, y)
+            normalize=_normalize,
+        )
+
+        # avoid duplicating warning for deprecated normalize
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=FutureWarning)
+            omp.fit(X, y)
 
         self.coef_ = omp.coef_
         self.intercept_ = omp.intercept_
         self.n_iter_ = omp.n_iter_
         return self
-
-    def get_metadata_routing(self):
-        """Get metadata routing of this object.
-
-        Please check :ref:`User Guide <metadata_routing>` on how the routing
-        mechanism works.
-
-        .. versionadded:: 1.4
-
-        Returns
-        -------
-        routing : MetadataRouter
-            A :class:`~sklearn.utils.metadata_routing.MetadataRouter` encapsulating
-            routing information.
-        """
-
-        router = MetadataRouter(owner=self).add(
-            splitter=self.cv,
-            method_mapping=MethodMapping().add(caller="fit", callee="split"),
-        )
-        return router

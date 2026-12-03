@@ -1,24 +1,20 @@
-import numpy as np
 import pytest
+import numpy as np
 from numpy.testing import assert_allclose
 
 from sklearn.datasets import load_iris
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import DetCurveDisplay, det_curve
+
+from sklearn.metrics import det_curve
+from sklearn.metrics import DetCurveDisplay
 
 
 @pytest.mark.parametrize("constructor_name", ["from_estimator", "from_predictions"])
 @pytest.mark.parametrize("response_method", ["predict_proba", "decision_function"])
 @pytest.mark.parametrize("with_sample_weight", [True, False])
-@pytest.mark.parametrize("drop_intermediate", [True, False])
 @pytest.mark.parametrize("with_strings", [True, False])
 def test_det_curve_display(
-    pyplot,
-    constructor_name,
-    response_method,
-    with_sample_weight,
-    drop_intermediate,
-    with_strings,
+    pyplot, constructor_name, response_method, with_sample_weight, with_strings
 ):
     X, y = load_iris(return_X_y=True)
     # Binarize the data with only the two first classes
@@ -37,39 +33,38 @@ def test_det_curve_display(
 
     lr = LogisticRegression()
     lr.fit(X, y)
-    y_score = getattr(lr, response_method)(X)
-    if y_score.ndim == 2:
-        y_score = y_score[:, 1]
+    y_pred = getattr(lr, response_method)(X)
+    if y_pred.ndim == 2:
+        y_pred = y_pred[:, 1]
+
     # safe guard for the binary if/else construction
     assert constructor_name in ("from_estimator", "from_predictions")
 
     common_kwargs = {
         "name": lr.__class__.__name__,
-        "curve_kwargs": {"alpha": 0.8},
+        "alpha": 0.8,
         "sample_weight": sample_weight,
-        "drop_intermediate": drop_intermediate,
         "pos_label": pos_label,
     }
     if constructor_name == "from_estimator":
         disp = DetCurveDisplay.from_estimator(lr, X, y, **common_kwargs)
     else:
-        disp = DetCurveDisplay.from_predictions(y, y_score, **common_kwargs)
+        disp = DetCurveDisplay.from_predictions(y, y_pred, **common_kwargs)
 
     fpr, fnr, _ = det_curve(
         y,
-        y_score,
+        y_pred,
         sample_weight=sample_weight,
-        drop_intermediate=drop_intermediate,
         pos_label=pos_label,
     )
 
-    assert_allclose(disp.fpr, fpr, atol=1e-7)
-    assert_allclose(disp.fnr, fnr, atol=1e-7)
+    assert_allclose(disp.fpr, fpr)
+    assert_allclose(disp.fnr, fnr)
 
-    assert disp.name == "LogisticRegression"
+    assert disp.estimator_name == "LogisticRegression"
 
     # cannot fail thanks to pyplot fixture
-    import matplotlib as mpl
+    import matplotlib as mpl  # noqal
 
     assert isinstance(disp.line_, mpl.lines.Line2D)
     assert disp.line_.get_alpha() == 0.8
@@ -102,12 +97,12 @@ def test_det_curve_display_default_name(
     X, y = X[y < 2], y[y < 2]
 
     lr = LogisticRegression().fit(X, y)
-    y_score = lr.predict_proba(X)[:, 1]
+    y_pred = lr.predict_proba(X)[:, 1]
 
     if constructor_name == "from_estimator":
         disp = DetCurveDisplay.from_estimator(lr, X, y)
     else:
-        disp = DetCurveDisplay.from_predictions(y, y_score)
+        disp = DetCurveDisplay.from_predictions(y, y_pred)
 
-    assert disp.name == expected_clf_name
+    assert disp.estimator_name == expected_clf_name
     assert disp.line_.get_label() == expected_clf_name

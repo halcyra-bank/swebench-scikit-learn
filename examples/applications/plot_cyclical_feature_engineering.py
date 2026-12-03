@@ -13,9 +13,6 @@ the :class:`sklearn.preprocessing.SplineTransformer` class and its
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 # %%
 # Data exploration on the Bike Sharing Demand dataset
 # ---------------------------------------------------
@@ -23,7 +20,9 @@ the :class:`sklearn.preprocessing.SplineTransformer` class and its
 # We start by loading the data from the OpenML repository.
 from sklearn.datasets import fetch_openml
 
-bike_sharing = fetch_openml("Bike_Sharing_Demand", version=2, as_frame=True)
+bike_sharing = fetch_openml(
+    "Bike_Sharing_Demand", version=2, as_frame=True, parser="pandas"
+)
 df = bike_sharing.frame
 
 # %%
@@ -35,6 +34,7 @@ df = bike_sharing.frame
 # and the leisure use of the bikes on the weekends with a more spread peak
 # demand around the middle of the days:
 import matplotlib.pyplot as plt
+
 
 fig, ax = plt.subplots(figsize=(12, 4))
 average_week_demand = df.groupby(["weekday", "hour"])["count"].mean()
@@ -50,7 +50,7 @@ _ = ax.set(
 # %%
 #
 # The target of the prediction problem is the absolute count of bike rentals on
-# an hourly basis:
+# a hourly basis:
 df["count"].max()
 
 # %%
@@ -61,15 +61,15 @@ df["count"].max()
 #
 # .. note::
 #
-#     The fit method of the models used in this notebook all minimizes the
-#     mean squared error to estimate the conditional mean.
-#     The absolute error, however, would estimate the conditional median.
+#     The fit method of the models used in this notebook all minimize the
+#     mean squared error to estimate the conditional mean instead of the mean
+#     absolute error that would fit an estimator of the conditional median.
 #
-#     Nevertheless, when reporting performance measures on the test set in
-#     the discussion, we choose to focus on the mean absolute error instead
-#     of the (root) mean squared error because it is more intuitive to
-#     interpret. Note, however, that in this study the best models for one
-#     metric are also the best ones in terms of the other metric.
+#     When reporting performance measure on the test set in the discussion, we
+#     instead choose to focus on the mean absolute error that is more
+#     intuitive than the (root) mean squared error. Note, however, that the
+#     best models for one metric are also the best for the other in this
+#     study.
 y = df["count"] / df["count"].max()
 
 # %%
@@ -107,13 +107,7 @@ X["weather"].value_counts()
 # train machine learning models with cross validation. Instead, we simplify the
 # representation by collapsing those into the `"rain"` category.
 #
-X["weather"] = (
-    X["weather"]
-    .astype(object)
-    .replace(to_replace="heavy_rain", value="rain")
-    .astype("category")
-)
-
+X["weather"].replace(to_replace="heavy_rain", value="rain", inplace=True)
 # %%
 X["weather"].value_counts()
 
@@ -174,67 +168,83 @@ X.iloc[train_4]
 # -----------------
 #
 # Gradient Boosting Regression with decision trees is often flexible enough to
-# efficiently handle heterogeneous tabular data with a mix of categorical and
+# efficiently handle heteorogenous tabular data with a mix of categorical and
 # numerical features as long as the number of samples is large enough.
 #
-# Here, we use the modern
-# :class:`~sklearn.ensemble.HistGradientBoostingRegressor` with native support
-# for categorical features. Therefore, we only need to set
-# `categorical_features="from_dtype"` such that features with categorical dtype
-# are considered categorical features. For reference, we extract the categorical
-# features from the dataframe based on the dtype. The internal trees use a dedicated
-# tree splitting rule for these features.
+# Here, we do minimal ordinal encoding for the categorical variables and then
+# let the model know that it should treat those as categorical variables by
+# using a dedicated tree splitting rule. Since we use an ordinal encoder, we
+# pass the list of categorical values explicitly to use a logical order when
+# encoding the categories as integers instead of the lexicographical order.
+# This also has the added benefit of preventing any issue with unknown
+# categories when using cross-validation.
 #
 # The numerical variables need no preprocessing and, for the sake of simplicity,
 # we only try the default hyper-parameters for this model:
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OrdinalEncoder
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.model_selection import cross_validate
-from sklearn.pipeline import make_pipeline
 
-gbrt = HistGradientBoostingRegressor(categorical_features="from_dtype", random_state=42)
-categorical_columns = X.columns[X.dtypes == "category"]
-print("Categorical features:", categorical_columns.tolist())
+
+categorical_columns = [
+    "weather",
+    "season",
+    "holiday",
+    "workingday",
+]
+categories = [
+    ["clear", "misty", "rain"],
+    ["spring", "summer", "fall", "winter"],
+    ["False", "True"],
+    ["False", "True"],
+]
+ordinal_encoder = OrdinalEncoder(categories=categories)
+
+
+gbrt_pipeline = make_pipeline(
+    ColumnTransformer(
+        transformers=[
+            ("categorical", ordinal_encoder, categorical_columns),
+        ],
+        remainder="passthrough",
+        # Use short feature names to make it easier to specify the categorical
+        # variables in the HistGradientBoostingRegressor in the next
+        # step of the pipeline.
+        verbose_feature_names_out=False,
+    ),
+    HistGradientBoostingRegressor(
+        categorical_features=categorical_columns,
+        random_state=42,
+    ),
+).set_output(transform="pandas")
 
 # %%
 #
-# Let's evaluate our gradient boosting model with the mean absolute error of the
+# Lets evaluate our gradient boosting model with the mean absolute error of the
 # relative demand averaged across our 5 time-based cross-validation splits:
-import numpy as np
 
 
-def evaluate(model, X, y, cv, model_prop=None, model_step=None):
+def evaluate(model, X, y, cv):
     cv_results = cross_validate(
         model,
         X,
         y,
         cv=cv,
         scoring=["neg_mean_absolute_error", "neg_root_mean_squared_error"],
-        return_estimator=True,
     )
-    if model_prop is not None:
-        if model_step is not None:
-            values = [
-                getattr(m[model_step], model_prop) for m in cv_results["estimator"]
-            ]
-        else:
-            values = [getattr(m, model_prop) for m in cv_results["estimator"]]
-        print(f"Mean model.{model_prop} = {np.mean(values)}")
     mae = -cv_results["test_neg_mean_absolute_error"]
     rmse = -cv_results["test_neg_root_mean_squared_error"]
     print(
         f"Mean Absolute Error:     {mae.mean():.3f} +/- {mae.std():.3f}\n"
         f"Root Mean Squared Error: {rmse.mean():.3f} +/- {rmse.std():.3f}"
     )
-    # To display the fitted estimator diagrams in the notebook.
-    return cv_results["estimator"][0]
 
 
-evaluate(gbrt, X, y, cv=ts_cv, model_prop="n_iter_")
+evaluate(gbrt_pipeline, X, y, cv=ts_cv)
 
 # %%
-# We see that we set `max_iter` large enough such that early stopping took place.
-#
 # This model has an average error around 4 to 5% of the maximum demand. This is
 # quite good for a first trial without any hyper-parameter tuning! We just had
 # to make the categorical variables explicit. Note that the time related
@@ -250,10 +260,13 @@ evaluate(gbrt, X, y, cv=ts_cv, model_prop="n_iter_")
 #
 # As usual for linear models, categorical variables need to be one-hot encoded.
 # For consistency, we scale the numerical features to the same 0-1 range using
-# :class:`~sklearn.preprocessing.MinMaxScaler`, although in this case it does not
+# class:`sklearn.preprocessing.MinMaxScaler`, although in this case it does not
 # impact the results much because they are already on comparable scales:
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import MinMaxScaler
 from sklearn.linear_model import RidgeCV
-from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
+import numpy as np
+
 
 one_hot_encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
 alphas = np.logspace(-6, 6, 25)
@@ -263,20 +276,15 @@ naive_linear_pipeline = make_pipeline(
             ("categorical", one_hot_encoder, categorical_columns),
         ],
         remainder=MinMaxScaler(),
-        verbose_feature_names_out=False,
     ),
     RidgeCV(alphas=alphas),
 )
 
 
-evaluate(
-    naive_linear_pipeline, X, y, cv=ts_cv, model_prop="alpha_", model_step="ridgecv"
-)
+evaluate(naive_linear_pipeline, X, y, cv=ts_cv)
 
 
 # %%
-# It is affirmative to see that the selected `alpha_` is in our specified
-# range.
 #
 # The performance is not good: the average error is around 14% of the maximum
 # demand. This is more than three times higher than the average error of the
@@ -311,7 +319,6 @@ one_hot_linear_pipeline = make_pipeline(
             ("one_hot_time", one_hot_encoder, ["hour", "weekday", "month"]),
         ],
         remainder=MinMaxScaler(),
-        verbose_feature_names_out=False,
     ),
     RidgeCV(alphas=alphas),
 )
@@ -352,15 +359,11 @@ from sklearn.preprocessing import FunctionTransformer
 
 
 def sin_transformer(period):
-    return FunctionTransformer(
-        lambda x: np.sin(x / period * 2 * np.pi), feature_names_out="one-to-one"
-    )
+    return FunctionTransformer(lambda x: np.sin(x / period * 2 * np.pi))
 
 
 def cos_transformer(period):
-    return FunctionTransformer(
-        lambda x: np.cos(x / period * 2 * np.pi), feature_names_out="one-to-one"
-    )
+    return FunctionTransformer(lambda x: np.cos(x / period * 2 * np.pi))
 
 
 # %%
@@ -407,7 +410,6 @@ cyclic_cossin_transformer = ColumnTransformer(
         ("hour_cos", cos_transformer(24), ["hour"]),
     ],
     remainder=MinMaxScaler(),
-    verbose_feature_names_out=True,
 )
 cyclic_cossin_linear_pipeline = make_pipeline(
     cyclic_cossin_transformer,
@@ -481,7 +483,6 @@ cyclic_spline_transformer = ColumnTransformer(
         ("cyclic_hour", periodic_spline_transformer(24, n_splines=12), ["hour"]),
     ],
     remainder=MinMaxScaler(),
-    verbose_feature_names_out=False,
 )
 cyclic_spline_linear_pipeline = make_pipeline(
     cyclic_spline_transformer,
@@ -618,29 +619,23 @@ cyclic_spline_linear_pipeline[:-1].transform(X).shape
 # However, it is possible to use the `PolynomialFeatures` class on coarse
 # grained spline encoded hours to model the "workingday"/"hours" interaction
 # explicitly without introducing too many new variables:
-from sklearn.pipeline import FeatureUnion
 from sklearn.preprocessing import PolynomialFeatures
+from sklearn.pipeline import FeatureUnion
+
 
 hour_workday_interaction = make_pipeline(
     ColumnTransformer(
         [
             ("cyclic_hour", periodic_spline_transformer(24, n_splines=8), ["hour"]),
-            (
-                "workingday",
-                FunctionTransformer(
-                    lambda x: x.astype(str) == "True", feature_names_out="one-to-one"
-                ),
-                ["workingday"],
-            ),
-        ],
-        verbose_feature_names_out=False,
+            ("workingday", FunctionTransformer(lambda x: x == "True"), ["workingday"]),
+        ]
     ),
     PolynomialFeatures(degree=2, interaction_only=True, include_bias=False),
 )
 
 # %%
 # Those features are then combined with the ones already computed in the
-# previous spline-base pipeline. We can observe a nice performance improvement
+# previous spline-base pipeline. We can observe a nice performance improvemnt
 # by modeling this pairwise interaction explicitly:
 
 cyclic_spline_interactions_pipeline = make_pipeline(
@@ -648,9 +643,8 @@ cyclic_spline_interactions_pipeline = make_pipeline(
         [
             ("marginal", cyclic_spline_transformer),
             ("interactions", hour_workday_interaction),
-        ],
-        verbose_feature_names_out=True,
-    ).set_output(transform="pandas"),
+        ]
+    ),
     RidgeCV(alphas=alphas),
 )
 evaluate(cyclic_spline_interactions_pipeline, X, y, cv=ts_cv)
@@ -673,6 +667,7 @@ evaluate(cyclic_spline_interactions_pipeline, X, y, cv=ts_cv)
 # Alternatively, we can use the Nyström method to compute an approximate
 # polynomial kernel expansion. Let us try the latter:
 from sklearn.kernel_approximation import Nystroem
+
 
 cyclic_spline_poly_pipeline = make_pipeline(
     cyclic_spline_transformer,
@@ -701,11 +696,10 @@ one_hot_poly_pipeline = make_pipeline(
             ("one_hot_time", one_hot_encoder, ["hour", "weekday", "month"]),
         ],
         remainder="passthrough",
-        verbose_feature_names_out=False,
     ),
     Nystroem(kernel="poly", degree=2, n_components=300, random_state=0),
     RidgeCV(alphas=alphas),
-).set_output(transform="pandas")
+)
 evaluate(one_hot_poly_pipeline, X, y, cv=ts_cv)
 
 
@@ -719,8 +713,8 @@ evaluate(one_hot_poly_pipeline, X, y, cv=ts_cv)
 # Let us now have a qualitative look at the predictions of the kernel models
 # and of the gradient boosted trees that should be able to better model
 # non-linear interactions between features:
-gbrt.fit(X.iloc[train_0], y.iloc[train_0])
-gbrt_predictions = gbrt.predict(X.iloc[test_0])
+gbrt_pipeline.fit(X.iloc[train_0], y.iloc[train_0])
+gbrt_predictions = gbrt_pipeline.predict(X.iloc[test_0])
 
 one_hot_poly_pipeline.fit(X.iloc[train_0], y.iloc[train_0])
 one_hot_poly_predictions = one_hot_poly_pipeline.predict(X.iloc[test_0])
@@ -779,7 +773,7 @@ _ = ax.legend()
 # to the geographical repartition of the fleet at any point in time or the
 # fraction of bikes that are immobilized because they need servicing.
 #
-# Let us finally get a more quantitative look at the prediction errors of those
+# Let us finally get a more quantative look at the prediction errors of those
 # three models using the true vs predicted demand scatter plots:
 from sklearn.metrics import PredictionErrorDisplay
 
@@ -839,10 +833,10 @@ plt.show()
 # :class:`~sklearn.neural_network.MLPRegressor` with one or two hidden layers
 # and we would have obtained quite similar results.
 #
-# The dataset we used in this case study is sampled on an hourly basis. However
+# The dataset we used in this case study is sampled on a hourly basis. However
 # cyclic spline-based features could model time-within-day or time-within-week
 # very efficiently with finer-grained time resolutions (for instance with
-# measurements taken every minute instead of every hour) without introducing
+# measurements taken every minute instead of every hours) without introducing
 # more features. One-hot encoding time representations would not offer this
 # flexibility.
 #

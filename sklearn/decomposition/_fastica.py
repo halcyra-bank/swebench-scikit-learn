@@ -5,8 +5,9 @@ Reference: Tables 8.3 and 8.4 page 196 in the book:
 Independent Component Analysis, by  Hyvarinen et al.
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Pierre Lafaye de Micheaux, Stefan van der Walt, Gael Varoquaux,
+#          Bertrand Thirion, Alexandre Gramfort, Denis A. Engemann
+# License: BSD 3 clause
 
 import warnings
 from numbers import Integral, Real
@@ -14,23 +15,13 @@ from numbers import Integral, Real
 import numpy as np
 from scipy import linalg
 
-from sklearn.base import (
-    BaseEstimator,
-    ClassNamePrefixFeaturesOutMixin,
-    TransformerMixin,
-    _fit_context,
-)
-from sklearn.exceptions import ConvergenceWarning
-from sklearn.utils import as_float_array, check_array, check_random_state
-from sklearn.utils._param_validation import (
-    Interval,
-    Options,
-    StrOptions,
-    validate_params,
-)
-from sklearn.utils.validation import check_is_fitted, validate_data
+from ..base import BaseEstimator, TransformerMixin, ClassNamePrefixFeaturesOutMixin
+from ..exceptions import ConvergenceWarning
+from ..utils import check_array, as_float_array, check_random_state
+from ..utils.validation import check_is_fitted
+from ..utils._param_validation import Interval, StrOptions, Options, validate_params
 
-__all__ = ["FastICA", "fastica"]
+__all__ = ["fastica", "FastICA"]
 
 
 def _gs_decorrelation(w, W, j):
@@ -140,19 +131,16 @@ def _ica_par(X, tol, g, fun_args, max_iter, w_init):
     return W, ii + 1
 
 
+# Some standard non-linear functions.
+# XXX: these should be optimized, as they can be a bottleneck.
 def _logcosh(x, fun_args=None):
-    alpha = fun_args.get("alpha", 1.0)
+    alpha = fun_args.get("alpha", 1.0)  # comment it out?
 
     x *= alpha
     gx = np.tanh(x, x)  # apply the tanh inplace
-
-    if x.ndim == 1:
-        return gx, alpha * (1 - gx**2)
-
-    # When the input is 2D, compute in a loop to avoid extra allocation
-    # of array of shape x.shape
     g_x = np.empty(x.shape[0], dtype=x.dtype)
-    for i, gx_i in enumerate(gx):
+    # XXX compute in chunks to avoid extra allocation
+    for i, gx_i in enumerate(gx):  # please don't vectorize.
         g_x[i] = (alpha * (1 - gx_i**2)).mean()
     return gx, g_x
 
@@ -174,8 +162,7 @@ def _cube(x, fun_args):
         "return_X_mean": ["boolean"],
         "compute_sources": ["boolean"],
         "return_n_iter": ["boolean"],
-    },
-    prefer_skip_nested_validation=False,
+    }
 )
 def fastica(
     X,
@@ -327,19 +314,6 @@ def fastica(
     .. [1] A. Hyvarinen and E. Oja, "Fast Independent Component Analysis",
            Algorithms and Applications, Neural Networks, 13(4-5), 2000,
            pp. 411-430.
-
-    Examples
-    --------
-    >>> from sklearn.datasets import load_digits
-    >>> from sklearn.decomposition import fastica
-    >>> X, _ = load_digits(return_X_y=True)
-    >>> K, W, S = fastica(X, n_components=7, random_state=0, whiten='unit-variance')
-    >>> K.shape
-    (7, 64)
-    >>> W.shape
-    (7, 7)
-    >>> S.shape
-    (1797, 7)
     """
     est = FastICA(
         n_components=n_components,
@@ -464,6 +438,8 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
     n_features_in_ : int
         Number of features seen during :term:`fit`.
 
+        .. versionadded:: 0.24
+
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
         has feature names that are all strings.
@@ -566,12 +542,8 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         S : ndarray of shape (n_samples, n_components) or None
             Sources matrix. `None` if `compute_sources` is `False`.
         """
-        XT = validate_data(
-            self,
-            X,
-            copy=self.whiten,
-            dtype=[np.float64, np.float32],
-            ensure_min_samples=2,
+        XT = self._validate_data(
+            X, copy=self.whiten, dtype=[np.float64, np.float32], ensure_min_samples=2
         ).T
         fun_args = {} if self.fun_args is None else self.fun_args
         random_state = check_random_state(self.random_state)
@@ -615,7 +587,7 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
                 # Faster when num_samples >> n_features
                 d, u = linalg.eigh(XT.dot(X))
                 sort_indices = np.argsort(d)[::-1]
-                eps = np.finfo(d.dtype).eps * 10
+                eps = np.finfo(d.dtype).eps
                 degenerate_idx = d < eps
                 if np.any(degenerate_idx):
                     warnings.warn(
@@ -700,7 +672,6 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
 
         return S
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit_transform(self, X, y=None):
         """Fit the model and recover the sources from X.
 
@@ -719,9 +690,10 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
             Estimated sources obtained by transforming the data with the
             estimated unmixing matrix.
         """
+        self._validate_params()
+
         return self._fit_transform(X, compute_sources=True)
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """Fit the model to X.
 
@@ -739,6 +711,8 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         self : object
             Returns the instance itself.
         """
+        self._validate_params()
+
         self._fit_transform(X, compute_sources=False)
         return self
 
@@ -762,12 +736,8 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         """
         check_is_fitted(self)
 
-        X = validate_data(
-            self,
-            X,
-            copy=(copy and self.whiten),
-            dtype=[np.float64, np.float32],
-            reset=False,
+        X = self._validate_data(
+            X, copy=(copy and self.whiten), dtype=[np.float64, np.float32], reset=False
         )
         if self.whiten:
             X -= self.mean_
@@ -787,7 +757,7 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
 
         Returns
         -------
-        X_original : ndarray of shape (n_samples, n_features)
+        X_new : ndarray of shape (n_samples, n_features)
             Reconstructed data obtained with the mixing matrix.
         """
         check_is_fitted(self)
@@ -804,7 +774,5 @@ class FastICA(ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator):
         """Number of transformed output features."""
         return self.components_.shape[0]
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.transformer_tags.preserves_dtype = ["float64", "float32"]
-        return tags
+    def _more_tags(self):
+        return {"preserves_dtype": [np.float32, np.float64]}

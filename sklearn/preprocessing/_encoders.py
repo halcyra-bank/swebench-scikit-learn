@@ -1,31 +1,24 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Andreas Mueller <amueller@ais.uni-bonn.de>
+#          Joris Van den Bossche <jorisvandenbossche@gmail.com>
+# License: BSD 3 clause
 
 import numbers
-import warnings
 from numbers import Integral
+import warnings
 
 import numpy as np
 from scipy import sparse
 
-from sklearn.base import (
-    BaseEstimator,
-    OneToOneFeatureMixin,
-    TransformerMixin,
-    _fit_context,
-)
-from sklearn.utils import _align_api_if_sparse, _safe_indexing, check_array
-from sklearn.utils._encode import _encode, _get_counts, _unique
-from sklearn.utils._mask import _get_mask
-from sklearn.utils._missing import is_scalar_nan
-from sklearn.utils._param_validation import Interval, RealNotInt, StrOptions
-from sklearn.utils._set_output import _get_output_config
-from sklearn.utils.fixes import _ensure_sparse_index_int32
-from sklearn.utils.validation import (
-    _check_feature_names_in,
-    check_is_fitted,
-    validate_data,
-)
+from ..base import BaseEstimator, TransformerMixin, OneToOneFeatureMixin
+from ..utils import check_array, is_scalar_nan, _safe_indexing
+from ..utils.validation import check_is_fitted
+from ..utils.validation import _check_feature_names_in
+from ..utils._param_validation import Interval, StrOptions, Hidden
+from ..utils._param_validation import RealNotInt
+from ..utils._mask import _get_mask
+
+from ..utils._encode import _encode, _check_unknown, _unique, _get_counts
+
 
 __all__ = ["OneHotEncoder", "OrdinalEncoder"]
 
@@ -37,7 +30,7 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
 
     """
 
-    def _check_X(self, X, ensure_all_finite=True):
+    def _check_X(self, X, force_all_finite=True):
         """
         Perform custom check_array:
         - convert list of strings to object dtype
@@ -51,16 +44,16 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
         """
         if not (hasattr(X, "iloc") and getattr(X, "ndim", 0) == 2):
             # if not a dataframe, do normal check_array validation
-            X_temp = check_array(X, dtype=None, ensure_all_finite=ensure_all_finite)
+            X_temp = check_array(X, dtype=None, force_all_finite=force_all_finite)
             if not hasattr(X, "dtype") and np.issubdtype(X_temp.dtype, np.str_):
-                X = check_array(X, dtype=object, ensure_all_finite=ensure_all_finite)
+                X = check_array(X, dtype=object, force_all_finite=force_all_finite)
             else:
                 X = X_temp
             needs_validation = False
         else:
             # pandas dataframe, do validation later column by column, in order
             # to keep the dtype information to be used in the encoder.
-            needs_validation = ensure_all_finite
+            needs_validation = force_all_finite
 
         n_samples, n_features = X.shape
         X_columns = []
@@ -68,7 +61,7 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
         for i in range(n_features):
             Xi = _safe_indexing(X, indices=i, axis=1)
             Xi = check_array(
-                Xi, ensure_2d=False, dtype=None, ensure_all_finite=needs_validation
+                Xi, ensure_2d=False, dtype=None, force_all_finite=needs_validation
             )
             X_columns.append(Xi)
 
@@ -78,14 +71,15 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
         self,
         X,
         handle_unknown="error",
-        ensure_all_finite=True,
+        force_all_finite=True,
         return_counts=False,
         return_and_ignore_missing_for_infrequent=False,
     ):
         self._check_infrequent_enabled()
-        validate_data(self, X=X, reset=True, skip_check_array=True)
+        self._check_n_features(X, reset=True)
+        self._check_feature_names(X, reset=True)
         X_list, n_samples, n_features = self._check_X(
-            X, ensure_all_finite=ensure_all_finite
+            X, force_all_finite=force_all_finite
         )
         self.n_features_in_ = n_features
 
@@ -132,22 +126,6 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
                     )
                     raise ValueError(msg)
 
-                # `nan` must be the last stated category
-                for category in cats[:-1]:
-                    if is_scalar_nan(category):
-                        raise ValueError(
-                            "Nan should be the last element in user"
-                            f" provided categories, see categories {cats}"
-                            f" in column #{i}"
-                        )
-
-                if cats.size != len(_unique(cats)):
-                    msg = (
-                        f"In column {i}, the predefined categories"
-                        " contain duplicate elements."
-                    )
-                    raise ValueError(msg)
-
                 if Xi.dtype.kind not in "OUS":
                     sorted_cats = np.sort(cats)
                     error_msg = (
@@ -155,12 +133,14 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
                     )
                     # if there are nans, nan should be the last element
                     stop_idx = -1 if np.isnan(sorted_cats[-1]) else None
-                    if np.any(sorted_cats[:stop_idx] != cats[:stop_idx]):
+                    if np.any(sorted_cats[:stop_idx] != cats[:stop_idx]) or (
+                        np.isnan(sorted_cats[-1]) and not np.isnan(sorted_cats[-1])
+                    ):
                         raise ValueError(error_msg)
 
                 if handle_unknown == "error":
-                    _, diff = _encode(_unique(Xi), uniques=cats, return_diff=True)
-                    if diff.size:
+                    diff = _check_unknown(Xi, cats)
+                    if diff:
                         msg = (
                             "Found unknown categories {0} in column {1}"
                             " during fit".format(diff, i)
@@ -178,9 +158,10 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
         missing_indices = {}
         if return_and_ignore_missing_for_infrequent:
             for feature_idx, categories_for_idx in enumerate(self.categories_):
-                if is_scalar_nan(categories_for_idx[-1]):
-                    # `nan` values can only be placed in the latest position
-                    missing_indices[feature_idx] = categories_for_idx.size - 1
+                for category_idx, category in enumerate(categories_for_idx):
+                    if is_scalar_nan(category):
+                        missing_indices[feature_idx] = category_idx
+                        break
             output["missing_indices"] = missing_indices
 
         if self._infrequent_enabled:
@@ -195,73 +176,66 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
         self,
         X,
         handle_unknown="error",
-        ensure_all_finite=True,
+        force_all_finite=True,
         warn_on_unknown=False,
         ignore_category_indices=None,
     ):
+        self._check_feature_names(X, reset=False)
+        self._check_n_features(X, reset=False)
         X_list, n_samples, n_features = self._check_X(
-            X, ensure_all_finite=ensure_all_finite
+            X, force_all_finite=force_all_finite
         )
-        validate_data(self, X=X, reset=False, skip_check_array=True)
 
-        X_int = np.zeros((n_samples, n_features), dtype=int, order="F")
-        X_mask = np.ones((n_samples, n_features), dtype=bool, order="F")
+        X_int = np.zeros((n_samples, n_features), dtype=int)
+        X_mask = np.ones((n_samples, n_features), dtype=bool)
 
         columns_with_unknown = []
         for i in range(n_features):
             Xi = X_list[i]
-            X_int[:, i] = _encode(Xi, uniques=self.categories_[i])
-            X_mask[:, i] = X_int[:, i] != -1
+            diff, valid_mask = _check_unknown(Xi, self.categories_[i], return_mask=True)
 
-            if not np.all(X_mask[:, i]):
+            if not np.all(valid_mask):
                 if handle_unknown == "error":
-                    diff = _unique(Xi[~X_mask[:, i]])
                     msg = (
                         "Found unknown categories {0} in column {1}"
                         " during transform".format(diff, i)
                     )
                     raise ValueError(msg)
-                elif warn_on_unknown:
-                    columns_with_unknown.append(i)
+                else:
+                    if warn_on_unknown:
+                        columns_with_unknown.append(i)
+                    # Set the problematic rows to an acceptable value and
+                    # continue `The rows are marked `X_mask` and will be
+                    # removed later.
+                    X_mask[:, i] = valid_mask
+                    # cast Xi into the largest string type necessary
+                    # to handle different lengths of numpy strings
+                    if (
+                        self.categories_[i].dtype.kind in ("U", "S")
+                        and self.categories_[i].itemsize > Xi.itemsize
+                    ):
+                        Xi = Xi.astype(self.categories_[i].dtype)
+                    elif self.categories_[i].dtype.kind == "O" and Xi.dtype.kind == "U":
+                        # categories are objects and Xi are numpy strings.
+                        # Cast Xi to an object dtype to prevent truncation
+                        # when setting invalid values.
+                        Xi = Xi.astype("O")
+                    else:
+                        Xi = Xi.copy()
 
+                    Xi[~valid_mask] = self.categories_[i][0]
+            # We use check_unknown=False, since _check_unknown was
+            # already called above.
+            X_int[:, i] = _encode(Xi, uniques=self.categories_[i], check_unknown=False)
         if columns_with_unknown:
-            # Whether an unknown category is encoded as the infrequent category
-            # is decided per column by `_map_infrequent_categories` below: a
-            # column only has an infrequent category if its
-            # `_infrequent_indices` entry is not None. Unknown categories in
-            # columns where it is None are encoded as all zeros, as documented
-            # for `handle_unknown`.
-            if handle_unknown == "infrequent_if_exist" and self._infrequent_enabled:
-                infrequent_columns = [
-                    i
-                    for i in columns_with_unknown
-                    if self._infrequent_indices[i] is not None
-                ]
-            else:
-                infrequent_columns = []
-            all_zeros_columns = [
-                i for i in columns_with_unknown if i not in infrequent_columns
-            ]
-
-            msg = (
-                "Found unknown categories in columns "
-                f"{columns_with_unknown} during transform. "
+            warnings.warn(
+                (
+                    "Found unknown categories in columns "
+                    f"{columns_with_unknown} during transform. These "
+                    "unknown categories will be encoded as all zeros"
+                ),
+                UserWarning,
             )
-            if infrequent_columns and all_zeros_columns:
-                msg += (
-                    f"The unknown categories in columns {infrequent_columns} "
-                    "will be encoded as the infrequent category. Those in "
-                    f"columns {all_zeros_columns} will be encoded as all "
-                    "zeros, because these columns have no infrequent category."
-                )
-            elif infrequent_columns:
-                msg += (
-                    "These unknown categories will be encoded as the "
-                    "infrequent category."
-                )
-            else:
-                msg += "These unknown categories will be encoded as all zeros"
-            warnings.warn(msg, UserWarning)
 
         self._map_infrequent_categories(X_int, X_mask, ignore_category_indices)
         return X_int, X_mask
@@ -445,7 +419,7 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
                 continue
 
             X_int[~X_mask[:, col_idx], col_idx] = infrequent_idx[0]
-            if self.handle_unknown in ("infrequent_if_exist", "warn"):
+            if self.handle_unknown == "infrequent_if_exist":
                 # All the unknown values are now mapped to the
                 # infrequent_idx[0], which makes the unknown values valid
                 # This is needed in `transform` when the encoding is formed
@@ -466,11 +440,8 @@ class _BaseEncoder(TransformerMixin, BaseEstimator):
 
             X_int[rows_to_update, i] = np.take(mapping, X_int[rows_to_update, i])
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.input_tags.categorical = True
-        tags.input_tags.allow_nan = True
-        return tags
+    def _more_tags(self):
+        return {"X_types": ["categorical"]}
 
 
 class OneHotEncoder(_BaseEncoder):
@@ -482,7 +453,7 @@ class OneHotEncoder(_BaseEncoder):
     The features are encoded using a one-hot (aka 'one-of-K' or 'dummy')
     encoding scheme. This creates a binary column for each category and
     returns a sparse matrix or dense array (depending on the ``sparse_output``
-    parameter).
+    parameter)
 
     By default, the encoder derives the categories based on the unique values
     in each feature. Alternatively, you can also specify the `categories`
@@ -495,8 +466,6 @@ class OneHotEncoder(_BaseEncoder):
     instead.
 
     Read more in the :ref:`User Guide <preprocessing_categorical_features>`.
-    For a comparison of different encoders, refer to:
-    :ref:`sphx_glr_auto_examples_preprocessing_plot_target_encoder.py`.
 
     Parameters
     ----------
@@ -510,6 +479,8 @@ class OneHotEncoder(_BaseEncoder):
           numeric values.
 
         The used categories can be found in the ``categories_`` attribute.
+
+        .. versionadded:: 0.20
 
     drop : {'first', 'if_binary'} or an array-like of shape (n_features,), \
             default=None
@@ -535,20 +506,32 @@ class OneHotEncoder(_BaseEncoder):
         infrequent categories, the dropping behavior is handled after the
         grouping.
 
+        .. versionadded:: 0.21
+           The parameter `drop` was added in 0.21.
+
+        .. versionchanged:: 0.23
+           The option `drop='if_binary'` was added in 0.23.
+
         .. versionchanged:: 1.1
             Support for dropping infrequent categories.
 
+    sparse : bool, default=True
+        Will return sparse matrix if set True else will return an array.
+
+        .. deprecated:: 1.2
+           `sparse` is deprecated in 1.2 and will be removed in 1.4. Use
+           `sparse_output` instead.
+
     sparse_output : bool, default=True
-        When ``True``, it returns a SciPy sparse matrix/array
-        in "Compressed Sparse Row" (CSR) format.
+        Will return sparse matrix if set True else will return an array.
 
         .. versionadded:: 1.2
            `sparse` was renamed to `sparse_output`
 
-    dtype : number type, default=np.float64
+    dtype : number type, default=float
         Desired dtype of output.
 
-    handle_unknown : {'error', 'ignore', 'infrequent_if_exist', 'warn'}, \
+    handle_unknown : {'error', 'ignore', 'infrequent_if_exist'}, \
                      default='error'
         Specifies the way unknown categories are handled during :meth:`transform`.
 
@@ -568,16 +551,10 @@ class OneHotEncoder(_BaseEncoder):
           `handle_unknown='ignore'`. Infrequent categories exist based on
           `min_frequency` and `max_categories`. Read more in the
           :ref:`User Guide <encoder_infrequent_categories>`.
-        - 'warn' : When an unknown category is encountered during transform
-          a warning is issued, and the encoding then proceeds as described for
-          `handle_unknown="infrequent_if_exist"`.
 
         .. versionchanged:: 1.1
             `'infrequent_if_exist'` was added to automatically handle unknown
             categories and infrequent categories.
-
-        .. versionadded:: 1.6
-           The option `"warn"` was added in 1.6.
 
     min_frequency : int or float, default=None
         Specifies the minimum frequency below which a category will be
@@ -632,8 +609,11 @@ class OneHotEncoder(_BaseEncoder):
 
         If infrequent categories are enabled by setting `min_frequency` or
         `max_categories` to a non-default value and `drop_idx[i]` corresponds
-        to an infrequent category, then the entire infrequent category is
+        to a infrequent category, then the entire infrequent category is
         dropped.
+
+        .. versionchanged:: 0.23
+           Added the possibility to contain `None` values.
 
     infrequent_categories_ : list of ndarray
         Defined only if infrequent categories are enabled by setting
@@ -742,15 +722,14 @@ class OneHotEncoder(_BaseEncoder):
         "categories": [StrOptions({"auto"}), list],
         "drop": [StrOptions({"first", "if_binary"}), "array-like", None],
         "dtype": "no_validation",  # validation delegated to numpy
-        "handle_unknown": [
-            StrOptions({"error", "ignore", "infrequent_if_exist", "warn"})
-        ],
+        "handle_unknown": [StrOptions({"error", "ignore", "infrequent_if_exist"})],
         "max_categories": [Interval(Integral, 1, None, closed="left"), None],
         "min_frequency": [
             Interval(Integral, 1, None, closed="left"),
             Interval(RealNotInt, 0, 1, closed="neither"),
             None,
         ],
+        "sparse": [Hidden(StrOptions({"deprecated"})), "boolean"],  # deprecated
         "sparse_output": ["boolean"],
         "feature_name_combiner": [StrOptions({"concat"}), callable],
     }
@@ -760,6 +739,7 @@ class OneHotEncoder(_BaseEncoder):
         *,
         categories="auto",
         drop=None,
+        sparse="deprecated",
         sparse_output=True,
         dtype=np.float64,
         handle_unknown="error",
@@ -768,6 +748,8 @@ class OneHotEncoder(_BaseEncoder):
         feature_name_combiner="concat",
     ):
         self.categories = categories
+        # TODO(1.4): Remove self.sparse
+        self.sparse = sparse
         self.sparse_output = sparse_output
         self.dtype = dtype
         self.handle_unknown = handle_unknown
@@ -795,8 +777,8 @@ class OneHotEncoder(_BaseEncoder):
         if infrequent_indices is not None and drop_idx in infrequent_indices:
             categories = self.categories_[feature_idx]
             raise ValueError(
-                f"Unable to drop category {categories[drop_idx].item()!r} from"
-                f" feature {feature_idx} because it is infrequent"
+                f"Unable to drop category {categories[drop_idx]!r} from feature"
+                f" {feature_idx} because it is infrequent"
             )
         return default_to_infrequent[drop_idx]
 
@@ -871,11 +853,13 @@ class OneHotEncoder(_BaseEncoder):
                     continue
 
                 # drop_val is nan, find nan in categories manually
-                if is_scalar_nan(cat_list[-1]):
-                    drop_indices.append(
-                        self._map_drop_idx_to_infrequent(feature_idx, cat_list.size - 1)
-                    )
-                else:  # nan is missing
+                for cat_idx, cat in enumerate(cat_list):
+                    if is_scalar_nan(cat):
+                        drop_indices.append(
+                            self._map_drop_idx_to_infrequent(feature_idx, cat_idx)
+                        )
+                        break
+                else:  # loop did not break thus drop is missing
                     missing_drops.append((feature_idx, drop_val))
 
             if any(missing_drops):
@@ -969,7 +953,6 @@ class OneHotEncoder(_BaseEncoder):
 
         return output
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """
         Fit OneHotEncoder to X.
@@ -988,10 +971,23 @@ class OneHotEncoder(_BaseEncoder):
         self
             Fitted encoder.
         """
+        self._validate_params()
+
+        if self.sparse != "deprecated":
+            warnings.warn(
+                (
+                    "`sparse` was renamed to `sparse_output` in version 1.2 and "
+                    "will be removed in 1.4. `sparse_output` is ignored unless you "
+                    "leave `sparse` to its default value."
+                ),
+                FutureWarning,
+            )
+            self.sparse_output = self.sparse
+
         self._fit(
             X,
             handle_unknown=self.handle_unknown,
-            ensure_all_finite="allow-nan",
+            force_all_finite="allow-nan",
         )
         self._set_drop_idx()
         self._n_features_outs = self._compute_n_features_outs()
@@ -1001,11 +997,8 @@ class OneHotEncoder(_BaseEncoder):
         """
         Transform X using one-hot encoding.
 
-        If `sparse_output=True` (default), it returns a SciPy sparse in CSR format.
-
-        If there are infrequent categories for a feature, set by specifying
-        `max_categories` or `min_frequency`, the infrequent categories are
-        grouped into a single category.
+        If there are infrequent categories for a feature, the infrequent
+        categories will be grouped into a single category.
 
         Parameters
         ----------
@@ -1020,29 +1013,15 @@ class OneHotEncoder(_BaseEncoder):
             returned.
         """
         check_is_fitted(self)
-        transform_output = _get_output_config("transform", estimator=self)["dense"]
-        if transform_output != "default" and self.sparse_output:
-            capitalize_transform_output = transform_output.capitalize()
-            raise ValueError(
-                f"{capitalize_transform_output} output does not support sparse data."
-                f" Set sparse_output=False to output {transform_output} dataframes or"
-                f" disable {capitalize_transform_output} output via"
-                '` ohe.set_output(transform="default").'
-            )
-
         # validation of X happens in _check_X called by _transform
-        if self.handle_unknown == "warn":
-            warn_on_unknown, handle_unknown = True, "infrequent_if_exist"
-        else:
-            warn_on_unknown = self.drop is not None and self.handle_unknown in {
-                "ignore",
-                "infrequent_if_exist",
-            }
-            handle_unknown = self.handle_unknown
+        warn_on_unknown = self.drop is not None and self.handle_unknown in {
+            "ignore",
+            "infrequent_if_exist",
+        }
         X_int, X_mask = self._transform(
             X,
-            handle_unknown=handle_unknown,
-            ensure_all_finite="allow-nan",
+            handle_unknown=self.handle_unknown,
+            force_all_finite="allow-nan",
             warn_on_unknown=warn_on_unknown,
         )
 
@@ -1063,9 +1042,9 @@ class OneHotEncoder(_BaseEncoder):
             X_int[X_int > to_drop] -= 1
             X_mask &= keep_cells
 
+        mask = X_mask.ravel()
         feature_indices = np.cumsum([0] + self._n_features_outs)
-        X_int += feature_indices[:-1]
-        indices = X_int[X_mask].ravel()
+        indices = (X_int + feature_indices[:-1]).ravel()[mask]
 
         indptr = np.empty(n_samples + 1, dtype=int)
         indptr[0] = 0
@@ -1073,16 +1052,15 @@ class OneHotEncoder(_BaseEncoder):
         np.cumsum(indptr[1:], out=indptr[1:])
         data = np.ones(indptr[-1])
 
-        out = sparse.csr_array(
+        out = sparse.csr_matrix(
             (data, indices, indptr),
             shape=(n_samples, feature_indices[-1]),
             dtype=self.dtype,
         )
-        if self.sparse_output:
-            _ensure_sparse_index_int32(out)
-            return _align_api_if_sparse(out)
-        else:
+        if not self.sparse_output:
             return out.toarray()
+        else:
+            return out
 
     def inverse_transform(self, X):
         """
@@ -1104,7 +1082,7 @@ class OneHotEncoder(_BaseEncoder):
 
         Returns
         -------
-        X_original : ndarray of shape (n_samples, n_features)
+        X_tr : ndarray of shape (n_samples, n_features)
             Inverse transformed array.
         """
         check_is_fitted(self)
@@ -1158,7 +1136,7 @@ class OneHotEncoder(_BaseEncoder):
             X_tr[:, i] = cats_wo_dropped[labels]
 
             if self.handle_unknown == "ignore" or (
-                self.handle_unknown in ("infrequent_if_exist", "warn")
+                self.handle_unknown == "infrequent_if_exist"
                 and infrequent_indices[i] is None
             ):
                 unknown = np.asarray(sub.sum(axis=1) == 0).flatten()
@@ -1261,8 +1239,8 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
     a single column of integers (0 to n_categories - 1) per feature.
 
     Read more in the :ref:`User Guide <preprocessing_categorical_features>`.
-    For a comparison of different encoders, refer to:
-    :ref:`sphx_glr_auto_examples_preprocessing_plot_target_encoder.py`.
+
+    .. versionadded:: 0.20
 
     Parameters
     ----------
@@ -1286,12 +1264,16 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
         set to the value given for the parameter `unknown_value`. In
         :meth:`inverse_transform`, an unknown category will be denoted as None.
 
+        .. versionadded:: 0.24
+
     unknown_value : int or np.nan, default=None
         When the parameter handle_unknown is set to 'use_encoded_value', this
         parameter is required and will set the encoded value of unknown
         categories. It has to be distinct from the values used to encode any of
         the categories in `fit`. If set to np.nan, the `dtype` parameter must
         be a float dtype.
+
+        .. versionadded:: 0.24
 
     encoded_missing_value : int or np.nan, default=np.nan
         Encoded value of missing categories. If set to `np.nan`, then the `dtype`
@@ -1364,6 +1346,13 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
         suitable for high cardinality categorical variables.
     LabelEncoder : Encodes target labels with values between 0 and
         ``n_classes-1``.
+
+    Notes
+    -----
+    With a high proportion of `nan` values, inferring categories becomes slow with
+    Python versions before 3.10. The handling of `nan` values was improved
+    from Python 3.10 onwards, (c.f.
+    `bpo-43475 <https://github.com/python/cpython/issues/87641>`_).
 
     Examples
     --------
@@ -1457,7 +1446,6 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
         self.min_frequency = min_frequency
         self.max_categories = max_categories
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """
         Fit the OrdinalEncoder to X.
@@ -1476,6 +1464,8 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
         self : object
             Fitted encoder.
         """
+        self._validate_params()
+
         if self.handle_unknown == "use_encoded_value":
             if is_scalar_nan(self.unknown_value):
                 if np.dtype(self.dtype).kind != "f":
@@ -1502,7 +1492,7 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
         fit_results = self._fit(
             X,
             handle_unknown=self.handle_unknown,
-            ensure_all_finite="allow-nan",
+            force_all_finite="allow-nan",
             return_and_ignore_missing_for_infrequent=True,
         )
         self._missing_indices = fit_results["missing_indices"]
@@ -1515,11 +1505,17 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
                 if infrequent is not None:
                     cardinalities[feature_idx] -= len(infrequent)
 
-        # missing values are not considered part of the cardinality
-        # when considering unknown categories or encoded_missing_value
+        # stores the missing indices per category
+        self._missing_indices = {}
         for cat_idx, categories_for_idx in enumerate(self.categories_):
-            if is_scalar_nan(categories_for_idx[-1]):
-                cardinalities[cat_idx] -= 1
+            for i, cat in enumerate(categories_for_idx):
+                if is_scalar_nan(cat):
+                    self._missing_indices[cat_idx] = i
+
+                    # missing values are not considered part of the cardinality
+                    # when considering unknown categories or encoded_missing_value
+                    cardinalities[cat_idx] -= 1
+                    continue
 
         if self.handle_unknown == "use_encoded_value":
             for cardinality in cardinalities:
@@ -1580,11 +1576,10 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
         X_out : ndarray of shape (n_samples, n_features)
             Transformed input.
         """
-        check_is_fitted(self, "categories_")
         X_int, X_mask = self._transform(
             X,
             handle_unknown=self.handle_unknown,
-            ensure_all_finite="allow-nan",
+            force_all_finite="allow-nan",
             ignore_category_indices=self._missing_indices,
         )
         X_trans = X_int.astype(self.dtype, copy=False)
@@ -1609,11 +1604,11 @@ class OrdinalEncoder(OneToOneFeatureMixin, _BaseEncoder):
 
         Returns
         -------
-        X_original : ndarray of shape (n_samples, n_features)
+        X_tr : ndarray of shape (n_samples, n_features)
             Inverse transformed array.
         """
         check_is_fitted(self)
-        X = check_array(X, ensure_all_finite="allow-nan")
+        X = check_array(X, force_all_finite="allow-nan")
 
         n_samples, _ = X.shape
         n_features = len(self.categories_)

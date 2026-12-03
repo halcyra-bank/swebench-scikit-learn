@@ -14,9 +14,6 @@ non-Gaussian processes.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 # %%
 # Generate sample data
 # --------------------
@@ -44,7 +41,7 @@ X = np.dot(S, A.T)  # Generate observations
 # Fit ICA and PCA models
 # ----------------------
 
-from sklearn.decomposition import PCA, FastICA
+from sklearn.decomposition import FastICA, PCA
 
 # Compute ICA
 ica = FastICA(n_components=3, whiten="arbitrary-variance")

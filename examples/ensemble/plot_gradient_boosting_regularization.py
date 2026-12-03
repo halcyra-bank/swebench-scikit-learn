@@ -21,13 +21,15 @@ analogous to the random splits in Random Forests
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Peter Prettenhofer <peter.prettenhofer@gmail.com>
+#
+# License: BSD 3 clause
 
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib.pyplot as plt
 
-from sklearn import datasets, ensemble
+from sklearn import ensemble
+from sklearn import datasets
 from sklearn.metrics import log_loss
 from sklearn.model_selection import train_test_split
 

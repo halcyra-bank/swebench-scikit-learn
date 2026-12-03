@@ -19,16 +19,12 @@ This example was inspired by the `XGBoost documentation
 <https://xgboost.readthedocs.io/en/latest/tutorials/monotonic.html>`_.
 
 """
-
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 # %%
-import matplotlib.pyplot as plt
-import numpy as np
-
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.inspection import PartialDependenceDisplay
+import numpy as np
+import matplotlib.pyplot as plt
+
 
 rng = np.random.RandomState(0)
 

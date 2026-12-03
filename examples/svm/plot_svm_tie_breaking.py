@@ -14,14 +14,13 @@ create a non-convex decision boundary in that area.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Code source: Andreas Mueller, Adrin Jalali
+# License: BSD 3 clause
 
-import matplotlib.pyplot as plt
 import numpy as np
-
-from sklearn.datasets import make_blobs
+import matplotlib.pyplot as plt
 from sklearn.svm import SVC
+from sklearn.datasets import make_blobs
 
 X, y = make_blobs(random_state=27)
 
@@ -48,7 +47,7 @@ for break_ties, title, ax in zip((False, True), titles, sub.flatten()):
     classes = [(0, 1), (0, 2), (1, 2)]
     line = np.linspace(X[:, 1].min() - 5, X[:, 1].max() + 5)
     ax.imshow(
-        pred.reshape(xx.shape),
+        -pred.reshape(xx.shape),
         cmap="Accent",
         alpha=0.2,
         extent=(xlim[0], xlim[1], ylim[1], ylim[0]),

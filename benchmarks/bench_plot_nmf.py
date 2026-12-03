@@ -1,28 +1,32 @@
 """
 Benchmarks of Non-Negative Matrix Factorization
 """
+# Authors: Tom Dupre la Tour (benchmark)
+#          Chih-Jen Linn (original projected gradient NMF implementation)
+#          Anthony Di Franco (projected gradient, Python and NumPy port)
+# License: BSD 3 clause
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import numbers
+from time import time
 import sys
 import warnings
-from time import time
+import numbers
 
-import matplotlib.pyplot as plt
 import numpy as np
-import pandas
+import matplotlib.pyplot as plt
 from joblib import Memory
+import pandas
 
-from sklearn.decomposition import NMF
-from sklearn.decomposition._nmf import _beta_divergence, _check_init, _initialize_nmf
-from sklearn.exceptions import ConvergenceWarning
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.utils import check_array
 from sklearn.utils._testing import ignore_warnings
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.decomposition import NMF
+from sklearn.decomposition._nmf import _initialize_nmf
+from sklearn.decomposition._nmf import _beta_divergence
+from sklearn.decomposition._nmf import _check_init
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.utils.extmath import safe_sparse_dot, squared_norm
+from sklearn.utils import check_array
 from sklearn.utils.validation import check_is_fitted, check_non_negative
+
 
 mem = Memory(cachedir=".", verbose=0)
 
@@ -37,7 +41,7 @@ mem = Memory(cachedir=".", verbose=0)
 
 def _norm(x):
     """Dot product-based Euclidean norm implementation
-    See: https://fa.bianp.net/blog/2011/computing-the-vector-norm/
+    See: http://fseoane.net/blog/2011/computing-the-vector-norm/
     """
     return np.sqrt(squared_norm(x))
 
@@ -257,7 +261,8 @@ class _PGNMF(NMF):
         if not isinstance(self.max_iter, numbers.Integral) or self.max_iter < 0:
             raise ValueError(
                 "Maximum number of iterations must be a positive "
-                "integer; got (max_iter=%r)" % self.max_iter
+                "integer; got (max_iter=%r)"
+                % self.max_iter
             )
         if not isinstance(self.tol, numbers.Number) or self.tol < 0:
             raise ValueError(
@@ -303,7 +308,8 @@ class _PGNMF(NMF):
         if n_iter == self.max_iter and self.tol > 0:
             warnings.warn(
                 "Maximum number of iteration %d reached. Increase it"
-                " to improve convergence." % self.max_iter,
+                " to improve convergence."
+                % self.max_iter,
                 ConvergenceWarning,
             )
 

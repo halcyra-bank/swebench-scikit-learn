@@ -11,11 +11,7 @@ Machine Intelligence. 2002. pp. 603-619.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 import numpy as np
-
 from sklearn.cluster import MeanShift, estimate_bandwidth
 from sklearn.datasets import make_blobs
 

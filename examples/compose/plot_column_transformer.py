@@ -18,19 +18,20 @@ helpful, but serves to illustrate the technique.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Matt Terry <matt.terry@gmail.com>
+#
+# License: BSD 3 clause
 
 import numpy as np
 
-from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import FunctionTransformer
 from sklearn.datasets import fetch_20newsgroups
-from sklearn.decomposition import PCA
+from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction import DictVectorizer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import classification_report
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer
+from sklearn.compose import ColumnTransformer
 from sklearn.svm import LinearSVC
 
 ##############################################################################
@@ -140,7 +141,7 @@ pipeline = Pipeline(
                         Pipeline(
                             [
                                 ("tfidf", TfidfVectorizer()),
-                                ("best", PCA(n_components=50, svd_solver="arpack")),
+                                ("best", TruncatedSVD(n_components=50)),
                             ]
                         ),
                         1,
@@ -171,7 +172,7 @@ pipeline = Pipeline(
                 },
             ),
         ),
-        # Use an SVC classifier on the combined features
+        # Use a SVC classifier on the combined features
         ("svc", LinearSVC(dual=False)),
     ],
     verbose=True,

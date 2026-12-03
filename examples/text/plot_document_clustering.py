@@ -23,8 +23,11 @@ For document analysis via a supervised learning approach, see the example script
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Peter Prettenhofer <peter.prettenhofer@gmail.com>
+#         Lars Buitinck
+#         Olivier Grisel <olivier.grisel@ensta.org>
+#         Arturo Amor <david-arturo.amor-quiroz@inria.fr>
+# License: BSD 3 clause
 
 # %%
 # Loading text data
@@ -43,7 +46,6 @@ For document analysis via a supervised learning approach, see the example script
 # strip those features and have a more sensible clustering problem.
 
 import numpy as np
-
 from sklearn.datasets import fetch_20newsgroups
 
 categories = [
@@ -96,16 +98,14 @@ print(f"{len(dataset.data)} documents - {true_k} categories")
 #   assignment have an ARI of 0.0 in expectation.
 #
 # If the ground truth labels are not known, evaluation can only be performed
-# using the model results itself. In that case, the Silhouette Coefficient comes in
-# handy. See :ref:`sphx_glr_auto_examples_cluster_plot_kmeans_silhouette_analysis.py`
-# for an example on how to do it.
+# using the model results itself. In that case, the Silhouette Coefficient comes
+# in handy.
 #
 # For more reference, see :ref:`clustering_evaluation`.
 
 from collections import defaultdict
-from time import time
-
 from sklearn import metrics
+from time import time
 
 evaluations = []
 evaluations_std = []
@@ -277,6 +277,7 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import Normalizer
 
+
 lsa = make_pipeline(TruncatedSVD(n_components=100), Normalizer(copy=False))
 t0 = time()
 X_lsa = lsa.fit_transform(X_tfidf)
@@ -352,7 +353,8 @@ for i in range(true_k):
 # case we also add LSA to the pipeline to reduce the dimension and sparcity of
 # the hashed vector space.
 
-from sklearn.feature_extraction.text import HashingVectorizer, TfidfTransformer
+from sklearn.feature_extraction.text import HashingVectorizer
+from sklearn.feature_extraction.text import TfidfTransformer
 
 lsa_vectorizer = make_pipeline(
     HashingVectorizer(stop_words="english", n_features=50_000),
@@ -392,8 +394,8 @@ fit_and_evaluate(
 # Clustering evaluation summary
 # ==============================
 
-import matplotlib.pyplot as plt
 import pandas as pd
+import matplotlib.pyplot as plt
 
 fig, (ax0, ax1) = plt.subplots(ncols=2, figsize=(16, 6), sharey=True)
 

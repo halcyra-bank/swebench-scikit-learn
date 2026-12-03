@@ -4,7 +4,10 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-from sklearn.utils._encode import _encode, _encode_labels, _get_counts, _unique
+from sklearn.utils._encode import _unique
+from sklearn.utils._encode import _encode
+from sklearn.utils._encode import _check_unknown
+from sklearn.utils._encode import _get_counts
 
 
 @pytest.mark.parametrize(
@@ -27,8 +30,7 @@ from sklearn.utils._encode import _encode, _encode_labels, _get_counts, _unique
     ],
     ids=["int64", "float32-nan", "object", "object-None", "str"],
 )
-@pytest.mark.parametrize("encode", [_encode, _encode_labels])
-def test_encode_util(values, expected, encode):
+def test_encode_util(values, expected):
     uniques = _unique(values)
     assert_array_equal(uniques, expected)
 
@@ -36,7 +38,7 @@ def test_encode_util(values, expected, encode):
     assert_array_equal(result, expected)
     assert_array_equal(encoded, np.array([1, 0, 2, 0, 2]))
 
-    encoded = encode(values, uniques=uniques)
+    encoded = _encode(values, uniques=uniques)
     assert_array_equal(encoded, np.array([1, 0, 2, 0, 2]))
 
     result, counts = _unique(values, return_counts=True)
@@ -49,60 +51,124 @@ def test_encode_util(values, expected, encode):
     assert_array_equal(counts, np.array([2, 1, 2]))
 
 
-def test_encode_unknown_values():
+def test_encode_with_check_unknown():
+    # test for the check_unknown parameter of _encode()
     uniques = np.array([1, 2, 3])
     values = np.array([1, 2, 3, 4])
 
-    encoded, diff = _encode(values, uniques=uniques, return_diff=True)
-    assert_array_equal(encoded, [0, 1, 2, -1])
-    assert_array_equal(diff, [4])
+    # Default is True, raise error
+    with pytest.raises(ValueError, match="y contains previously unseen labels"):
+        _encode(values, uniques=uniques, check_unknown=True)
 
+    # dont raise error if False
+    _encode(values, uniques=uniques, check_unknown=False)
+
+    # parameter is ignored for object dtype
     uniques = np.array(["a", "b", "c"], dtype=object)
     values = np.array(["a", "b", "c", "d"], dtype=object)
+    with pytest.raises(ValueError, match="y contains previously unseen labels"):
+        _encode(values, uniques=uniques, check_unknown=False)
 
-    encoded, diff = _encode(values, uniques=uniques, return_diff=True)
-    assert_array_equal(encoded, [0, 1, 2, -1])
-    assert_array_equal(diff, ["d"])
+
+def _assert_check_unknown(values, uniques, expected_diff, expected_mask):
+    diff = _check_unknown(values, uniques)
+    assert_array_equal(diff, expected_diff)
+
+    diff, valid_mask = _check_unknown(values, uniques, return_mask=True)
+    assert_array_equal(diff, expected_diff)
+    assert_array_equal(valid_mask, expected_mask)
+
+
+@pytest.mark.parametrize(
+    "values, uniques, expected_diff, expected_mask",
+    [
+        (np.array([1, 2, 3, 4]), np.array([1, 2, 3]), [4], [True, True, True, False]),
+        (np.array([2, 1, 4, 5]), np.array([2, 5, 1]), [4], [True, True, False, True]),
+        (np.array([2, 1, np.nan]), np.array([2, 5, 1]), [np.nan], [True, True, False]),
+        (
+            np.array([2, 1, 4, np.nan]),
+            np.array([2, 5, 1, np.nan]),
+            [4],
+            [True, True, False, True],
+        ),
+        (
+            np.array([2, 1, 4, np.nan]),
+            np.array([2, 5, 1]),
+            [4, np.nan],
+            [True, True, False, False],
+        ),
+        (
+            np.array([2, 1, 4, 5]),
+            np.array([2, 5, 1, np.nan]),
+            [4],
+            [True, True, False, True],
+        ),
+        (
+            np.array(["a", "b", "c", "d"], dtype=object),
+            np.array(["a", "b", "c"], dtype=object),
+            np.array(["d"], dtype=object),
+            [True, True, True, False],
+        ),
+        (
+            np.array(["d", "c", "a", "b"], dtype=object),
+            np.array(["a", "c", "b"], dtype=object),
+            np.array(["d"], dtype=object),
+            [False, True, True, True],
+        ),
+        (
+            np.array(["a", "b", "c", "d"]),
+            np.array(["a", "b", "c"]),
+            np.array(["d"]),
+            [True, True, True, False],
+        ),
+        (
+            np.array(["d", "c", "a", "b"]),
+            np.array(["a", "c", "b"]),
+            np.array(["d"]),
+            [False, True, True, True],
+        ),
+    ],
+)
+def test_check_unknown(values, uniques, expected_diff, expected_mask):
+    _assert_check_unknown(values, uniques, expected_diff, expected_mask)
 
 
 @pytest.mark.parametrize("missing_value", [None, np.nan, float("nan")])
-def test_encode_unknown_missing_values(missing_value):
+@pytest.mark.parametrize("pickle_uniques", [True, False])
+def test_check_unknown_missing_values(missing_value, pickle_uniques):
+    # check for check_unknown with missing values with object dtypes
     values = np.array(["d", "c", "a", "b", missing_value], dtype=object)
     uniques = np.array(["c", "a", "b", missing_value], dtype=object)
+    if pickle_uniques:
+        uniques = pickle.loads(pickle.dumps(uniques))
 
-    encoded, diff = _encode(values, uniques=uniques, return_diff=True)
-    assert_array_equal(encoded, [-1, 0, 1, 2, 3])
-    assert_array_equal(diff, ["d"])
+    expected_diff = ["d"]
+    expected_mask = [False, True, True, True, True]
+    _assert_check_unknown(values, uniques, expected_diff, expected_mask)
 
     values = np.array(["d", "c", "a", "b", missing_value], dtype=object)
     uniques = np.array(["c", "a", "b"], dtype=object)
+    if pickle_uniques:
+        uniques = pickle.loads(pickle.dumps(uniques))
 
-    encoded, diff = _encode(values, uniques=uniques, return_diff=True)
-    assert_array_equal(encoded, [-1, 0, 1, 2, -1])
-    assert_array_equal(diff[:-1], ["d"])
-    if missing_value is None:
-        assert diff[-1] is None
-    else:
-        assert np.isnan(diff[-1])
+    expected_diff = ["d", missing_value]
+
+    expected_mask = [False, True, True, True, False]
+    _assert_check_unknown(values, uniques, expected_diff, expected_mask)
 
     values = np.array(["a", missing_value], dtype=object)
     uniques = np.array(["a", "b", "z"], dtype=object)
+    if pickle_uniques:
+        uniques = pickle.loads(pickle.dumps(uniques))
 
-    encoded, diff = _encode(values, uniques=uniques, return_diff=True)
-    assert_array_equal(encoded, [0, -1])
-    if missing_value is None:
-        assert diff[0] is None
-    else:
-        assert np.isnan(diff[0])
-
-
-def test_encode_labels_unknown_values():
-    with pytest.raises(ValueError, match="y contains previously unseen labels"):
-        _encode_labels(np.array([1, 2, 4]), uniques=np.array([1, 2, 3]))
+    expected_diff = [missing_value]
+    expected_mask = [True, False]
+    _assert_check_unknown(values, uniques, expected_diff, expected_mask)
 
 
 @pytest.mark.parametrize("missing_value", [np.nan, None, float("nan")])
-def test_unique_util_missing_values_objects(missing_value):
+@pytest.mark.parametrize("pickle_uniques", [True, False])
+def test_unique_util_missing_values_objects(missing_value, pickle_uniques):
     # check for _unique and _encode with missing values with object dtypes
     values = np.array(["a", "c", "c", missing_value, "b"], dtype=object)
     expected_uniques = np.array(["a", "b", "c", missing_value], dtype=object)
@@ -115,16 +181,11 @@ def test_unique_util_missing_values_objects(missing_value):
         assert_array_equal(uniques[:-1], expected_uniques[:-1])
         assert np.isnan(uniques[-1])
 
+    if pickle_uniques:
+        uniques = pickle.loads(pickle.dumps(uniques))
+
     encoded = _encode(values, uniques=uniques)
     assert_array_equal(encoded, np.array([0, 2, 2, 3, 1]))
-
-
-def test_encode_uniques_survive_pickle():
-    # Ensure that encoding is unaffected by whether np.nan values in uniques
-    # have previously gone through a pickle round trip or not.
-    values = np.array(["a", "c", np.nan, "b"], dtype=object)
-    uniques = pickle.loads(pickle.dumps(_unique(values)))
-    assert_array_equal(_encode(values, uniques=uniques), [0, 2, 3, 1])
 
 
 def test_unique_util_missing_values_numeric():
@@ -158,20 +219,21 @@ def test_unique_util_with_all_missing_values():
     assert_array_equal(inverse, expected_inverse)
 
 
-def test_encode_with_both_missing_values():
+def test_check_unknown_with_both_missing_values():
     # test for both types of missing values for object dtype
     values = np.array([np.nan, "a", "c", "c", None, np.nan, None], dtype=object)
 
-    encoded, diff = _encode(
-        values, uniques=np.array(["a", "c"], dtype=object), return_diff=True
-    )
-    assert_array_equal(encoded, [-1, 0, 1, 1, -1, -1, -1])
+    diff = _check_unknown(values, known_values=np.array(["a", "c"], dtype=object))
     assert diff[0] is None
     assert np.isnan(diff[1])
 
+    diff, valid_mask = _check_unknown(
+        values, known_values=np.array(["a", "c"], dtype=object), return_mask=True
+    )
 
-NAN1 = float("nan")
-NAN2 = float("nan")
+    assert diff[0] is None
+    assert np.isnan(diff[1])
+    assert_array_equal(valid_mask, [False, True, True, True, False, False, False])
 
 
 @pytest.mark.parametrize(
@@ -213,25 +275,3 @@ NAN2 = float("nan")
 def test_get_counts(values, uniques, expected_counts):
     counts = _get_counts(values, uniques)
     assert_array_equal(counts, expected_counts)
-
-
-def test_get_counts_multiple_nans():
-    """
-    When both np.nan and float("nan") are present, they get merged into np.nan.
-    """
-    values = np.array(
-        ["a", np.nan, NAN1, np.nan, NAN2, NAN1, np.nan, "a"],
-        dtype=object,
-    )
-    uniques = np.array(["a", np.nan], dtype=object)
-    expected_counts = [2, 6]
-    assert_array_equal(
-        _get_counts(values, uniques, [np.nan, NAN1, NAN2]), expected_counts
-    )
-
-    # Now try it via _unique, to make sure this works end-to-end:
-    real_uniques, real_counts = _unique(values, return_counts=True)
-    # Comparing two arrays with nan fails cause the nans are not equal to
-    # themselves. So compare as Python lists:
-    assert list(uniques) == list(real_uniques)
-    assert_array_equal(real_counts, expected_counts)

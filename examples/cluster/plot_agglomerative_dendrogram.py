@@ -1,6 +1,5 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
+# Authors: Mathew Kallada, Andreas Mueller
+# License: BSD 3 clause
 """
 =========================================
 Plot Hierarchical Clustering Dendrogram
@@ -11,11 +10,11 @@ using AgglomerativeClustering and the dendrogram method available in scipy.
 """
 
 import numpy as np
+
 from matplotlib import pyplot as plt
 from scipy.cluster.hierarchy import dendrogram
-
-from sklearn.cluster import AgglomerativeClustering
 from sklearn.datasets import load_iris
+from sklearn.cluster import AgglomerativeClustering
 
 
 def plot_dendrogram(model, **kwargs):

@@ -25,26 +25,29 @@ model.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Pedro Morales <part.morales@gmail.com>
+#
+# License: BSD 3 clause
 
 # %%
 import numpy as np
 
 from sklearn.compose import ColumnTransformer
 from sklearn.datasets import fetch_openml
-from sklearn.feature_selection import SelectPercentile, chi2
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import RandomizedSearchCV, train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split, RandomizedSearchCV
+from sklearn.feature_selection import SelectPercentile, chi2
 
 np.random.seed(0)
 
 # %%
 # Load data from https://www.openml.org/d/40945
-X, y = fetch_openml("titanic", version=1, as_frame=True, return_X_y=True)
+X, y = fetch_openml(
+    "titanic", version=1, as_frame=True, return_X_y=True, parser="pandas"
+)
 
 # Alternatively X and y can be obtained directly from the frame attribute:
 # X = titanic.frame.drop('survived', axis=1)
@@ -78,7 +81,7 @@ numeric_transformer = Pipeline(
 categorical_features = ["embarked", "sex", "pclass"]
 categorical_transformer = Pipeline(
     steps=[
-        ("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+        ("encoder", OneHotEncoder(handle_unknown="ignore")),
         ("selector", SelectPercentile(chi2, percentile=50)),
     ]
 )
@@ -94,7 +97,7 @@ preprocessor = ColumnTransformer(
 # Now we have a full prediction pipeline.
 clf = Pipeline(
     steps=[("preprocessor", preprocessor), ("classifier", LogisticRegression())]
-).set_output(transform="pandas")
+)
 
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=0)
 
@@ -185,7 +188,7 @@ selector(dtype_include="category")(X_train)
 param_grid = {
     "preprocessor__num__imputer__strategy": ["mean", "median"],
     "preprocessor__cat__selector__percentile": [10, 30, 50, 70],
-    "classifier__alpha": [0.01, 0.1, 1, 10],
+    "classifier__C": [0.1, 1.0, 10, 100],
 }
 
 search_cv = RandomizedSearchCV(clf, param_grid, n_iter=10, random_state=0)
@@ -199,7 +202,6 @@ search_cv.fit(X_train, y_train)
 
 print("Best params:")
 print(search_cv.best_params_)
-search_cv
 
 # %%
 # The internal cross-validation scores obtained by those parameters is:
@@ -217,7 +219,7 @@ cv_results[
         "std_test_score",
         "param_preprocessor__num__imputer__strategy",
         "param_preprocessor__cat__selector__percentile",
-        "param_classifier__alpha",
+        "param_classifier__C",
     ]
 ].head(5)
 

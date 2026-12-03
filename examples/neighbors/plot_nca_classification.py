@@ -4,7 +4,7 @@ Comparing Nearest Neighbors with and without Neighborhood Components Analysis
 =============================================================================
 
 An example comparing nearest neighbors classification with and without
-:ref:`nca`.
+Neighborhood Components Analysis.
 
 It will plot the class decision boundaries given by a Nearest Neighbors
 classifier when using the Euclidean distance on the original features, versus
@@ -15,18 +15,17 @@ training set.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# License: BSD 3 clause
 
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
-
 from sklearn import datasets
-from sklearn.inspection import DecisionBoundaryDisplay
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 from sklearn.neighbors import KNeighborsClassifier, NeighborhoodComponentsAnalysis
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.inspection import DecisionBoundaryDisplay
+
 
 n_neighbors = 1
 
@@ -41,6 +40,11 @@ X_train, X_test, y_train, y_test = train_test_split(
     X, y, stratify=y, test_size=0.7, random_state=42
 )
 
+h = 0.05  # step size in the mesh
+
+# Create color maps
+cmap_light = ListedColormap(["#FFAAAA", "#AAFFAA", "#AAAAFF"])
+cmap_bold = ListedColormap(["#FF0000", "#00FF00", "#0000FF"])
 
 names = ["KNN", "NCA, KNN"]
 
@@ -65,10 +69,11 @@ for name, clf in zip(names, classifiers):
     score = clf.score(X_test, y_test)
 
     _, ax = plt.subplots()
-    disp = DecisionBoundaryDisplay.from_estimator(
+    DecisionBoundaryDisplay.from_estimator(
         clf,
         X,
-        alpha=0.5,
+        cmap=cmap_light,
+        alpha=0.8,
         ax=ax,
         response_method="predict",
         plot_method="pcolormesh",
@@ -76,13 +81,12 @@ for name, clf in zip(names, classifiers):
     )
 
     # Plot also the training and testing points
-    cmap = ListedColormap(disp.target_colors_)
-    plt.scatter(X[:, 0], X[:, 1], c=y, cmap=cmap, edgecolor="k", s=20)
-    plt.title(f"{name} (k = {n_neighbors})")
+    plt.scatter(X[:, 0], X[:, 1], c=y, cmap=cmap_bold, edgecolor="k", s=20)
+    plt.title("{} (k = {})".format(name, n_neighbors))
     plt.text(
         0.9,
         0.1,
-        f"{score:.2f}",
+        "{:.2f}".format(score),
         size=15,
         ha="center",
         va="center",

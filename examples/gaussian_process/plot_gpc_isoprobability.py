@@ -8,16 +8,18 @@ the predicted probabilities.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Vincent Dubourg <vincent.dubourg@gmail.com>
+# Adapted to GaussianProcessClassifier:
+#         Jan Hendrik Metzen <jhm@informatik.uni-bremen.de>
+# License: BSD 3 clause
 
 import numpy as np
-from matplotlib import cm
+
 from matplotlib import pyplot as plt
+from matplotlib import cm
 
 from sklearn.gaussian_process import GaussianProcessClassifier
-from sklearn.gaussian_process.kernels import ConstantKernel as C
-from sklearn.gaussian_process.kernels import DotProduct
+from sklearn.gaussian_process.kernels import DotProduct, ConstantKernel as C
 
 # A few constants
 lim = 8
