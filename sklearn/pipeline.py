@@ -27,6 +27,11 @@ __all__ = ['Pipeline', 'FeatureUnion', 'make_pipeline', 'make_union']
 
 
 class Pipeline(_BaseComposition):
+    """
+    
+    def __len__(self):
+        return len(self.steps)
+        return len(self.steps)
     """Pipeline of transforms with a final estimator.
 
     Sequentially apply a list of transforms and a final estimator.
