@@ -851,8 +851,16 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
         else:
             Xs = [f.toarray() if sparse.issparse(f) else f for f in Xs]
             config = _get_output_config("transform", self)
-            if config["dense"] == "pandas" and all(hasattr(X, "iloc") for X in Xs):
+            
+            # Apply the output configuration to each transformer's output
+            if config["dense"] == "pandas":
                 pd = check_pandas_support("transform")
+                Xs = [
+                    pd.DataFrame(X) if not hasattr(X, "iloc") else X
+                    for X in Xs
+                ]
+            
+            if all(hasattr(X, "iloc") for X in Xs):
                 output = pd.concat(Xs, axis=1)
 
                 output_samples = output.shape[0]
