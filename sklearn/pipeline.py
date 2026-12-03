@@ -154,7 +154,7 @@ class Pipeline(_BaseComposition):
         self.memory = memory
         self.verbose = verbose
 
-    def set_output(self, *, transform=None):
+    def set_output(self, *, transform=None, preserve_dtypes=None):
         """Set the output container when `"transform"` and `"fit_transform"` are called.
 
         Calling `set_output` will set the output of all estimators in `steps`.
@@ -174,7 +174,7 @@ class Pipeline(_BaseComposition):
             Estimator instance.
         """
         for _, _, step in self._iter():
-            _safe_set_output(step, transform=transform)
+            _safe_set_output(step, transform=transform, preserve_dtypes=preserve_dtypes)
         return self
 
     def get_params(self, deep=True):
@@ -1027,7 +1027,7 @@ class FeatureUnion(TransformerMixin, _BaseComposition):
         self.transformer_weights = transformer_weights
         self.verbose = verbose
 
-    def set_output(self, *, transform=None):
+    def set_output(self, *, transform=None, preserve_dtypes=None):
         """Set the output container when `"transform"` and `"fit_transform"` are called.
 
         `set_output` will set the output of all estimators in `transformer_list`.
@@ -1046,9 +1046,9 @@ class FeatureUnion(TransformerMixin, _BaseComposition):
         self : estimator instance
             Estimator instance.
         """
-        super().set_output(transform=transform)
+        super().set_output(transform=transform, preserve_dtypes=preserve_dtypes)
         for _, step, _ in self._iter():
-            _safe_set_output(step, transform=transform)
+            _safe_set_output(step, transform=transform, preserve_dtypes=preserve_dtypes)
         return self
 
     @property
