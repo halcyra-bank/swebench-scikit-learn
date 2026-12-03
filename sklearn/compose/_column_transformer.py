@@ -271,7 +271,7 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
         except (TypeError, ValueError):
             self.transformers = value
 
-    def set_output(self, *, transform=None):
+    def set_output(self, *, transform=None, preserve_dtypes=None):
         """Set the output container when `"transform"` and `"fit_transform"` are called.
 
         Calling `set_output` will set the output of all estimators in `transformers`
@@ -291,7 +291,7 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
         self : estimator instance
             Estimator instance.
         """
-        super().set_output(transform=transform)
+        super().set_output(transform=transform, preserve_dtypes=preserve_dtypes)
         transformers = (
             trans
             for _, trans, _ in chain(
@@ -300,7 +300,7 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
             if trans not in {"passthrough", "drop"}
         )
         for trans in transformers:
-            _safe_set_output(trans, transform=transform)
+            _safe_set_output(trans, transform=transform, preserve_dtypes=preserve_dtypes)
 
         return self
 
@@ -388,7 +388,7 @@ class ColumnTransformer(TransformerMixin, _BaseComposition):
                         accept_sparse=True,
                         check_inverse=False,
                         feature_names_out="one-to-one",
-                    ).set_output(transform=output_config["dense"])
+                    ).set_output(transform=output_config["dense"], preserve_dtypes=output_config.get("preserve_dtypes", False))
                 elif trans == "drop":
                     continue
                 elif _is_empty_column_selection(columns):

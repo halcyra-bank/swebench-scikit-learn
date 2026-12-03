@@ -316,7 +316,7 @@ class FunctionTransformer(TransformerMixin, BaseEstimator):
     def _more_tags(self):
         return {"no_validation": not self.validate, "stateless": True}
 
-    def set_output(self, *, transform=None):
+    def set_output(self, *, transform=None, preserve_dtypes=None):
         """Set output container.
 
         See :ref:`sphx_glr_auto_examples_miscellaneous_plot_set_output.py`
@@ -337,7 +337,7 @@ class FunctionTransformer(TransformerMixin, BaseEstimator):
             Estimator instance.
         """
         if hasattr(super(), "set_output"):
-            return super().set_output(transform=transform)
+            return super().set_output(transform=transform, preserve_dtypes=preserve_dtypes)
 
         if transform == "pandas" and self.feature_names_out is None:
             warnings.warn(
