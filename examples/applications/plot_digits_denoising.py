@@ -12,17 +12,17 @@ We will compare the results with an exact reconstruction using
 
 We will use USPS digits dataset to reproduce presented in Sect. 4 of [1]_.
 
-.. rubric:: References
+.. topic:: References
 
-.. [1] `Bakır, Gökhan H., Jason Weston, and Bernhard Schölkopf.
-    "Learning to find pre-images."
-    Advances in neural information processing systems 16 (2004): 449-456.
-    <https://papers.nips.cc/paper/2003/file/ac1ad983e08ad3304a97e147f522747e-Paper.pdf>`_
+   .. [1] `Bakır, Gökhan H., Jason Weston, and Bernhard Schölkopf.
+      "Learning to find pre-images."
+      Advances in neural information processing systems 16 (2004): 449-456.
+      <https://papers.nips.cc/paper/2003/file/ac1ad983e08ad3304a97e147f522747e-Paper.pdf>`_
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Guillaume Lemaitre <guillaume.lemaitre@inria.fr>
+# Licence: BSD 3 clause
 
 # %%
 # Load the dataset via OpenML
@@ -32,12 +32,11 @@ We will use USPS digits dataset to reproduce presented in Sect. 4 of [1]_.
 # :func:`~sklearn.datasets.fetch_openml` to get this dataset. In addition, we
 # normalize the dataset such that all pixel values are in the range (0, 1).
 import numpy as np
-
 from sklearn.datasets import fetch_openml
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler
+from sklearn.model_selection import train_test_split
 
-X, y = fetch_openml(data_id=41082, as_frame=False, return_X_y=True)
+X, y = fetch_openml(data_id=41082, as_frame=False, return_X_y=True, parser="pandas")
 X = MinMaxScaler().fit_transform(X)
 
 # %%
@@ -99,14 +98,9 @@ plot_digits(
 # uses a radial basis function (RBF) kernel.
 from sklearn.decomposition import PCA, KernelPCA
 
-pca = PCA(n_components=32, random_state=42)
+pca = PCA(n_components=32)
 kernel_pca = KernelPCA(
-    n_components=400,
-    kernel="rbf",
-    gamma=1e-3,
-    fit_inverse_transform=True,
-    alpha=5e-3,
-    random_state=42,
+    n_components=400, kernel="rbf", gamma=1e-3, fit_inverse_transform=True, alpha=5e-3
 )
 
 pca.fit(X_train_noisy)
@@ -136,10 +130,8 @@ plot_digits(
 )
 plot_digits(
     X_reconstructed_kernel_pca,
-    (
-        "Kernel PCA reconstruction\n"
-        f"MSE: {np.mean((X_test - X_reconstructed_kernel_pca) ** 2):.2f}"
-    ),
+    "Kernel PCA reconstruction\n"
+    f"MSE: {np.mean((X_test - X_reconstructed_kernel_pca) ** 2):.2f}",
 )
 
 # %%

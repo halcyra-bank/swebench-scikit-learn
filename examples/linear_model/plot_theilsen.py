@@ -35,15 +35,14 @@ it then works on a random subset.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Florian Wilhelm -- <florian.wilhelm@gmail.com>
+# License: BSD 3 clause
 
 import time
-
-import matplotlib.pyplot as plt
 import numpy as np
-
-from sklearn.linear_model import LinearRegression, RANSACRegressor, TheilSenRegressor
+import matplotlib.pyplot as plt
+from sklearn.linear_model import LinearRegression, TheilSenRegressor
+from sklearn.linear_model import RANSACRegressor
 
 estimators = [
     ("OLS", LinearRegression()),
@@ -85,7 +84,7 @@ for name, estimator in estimators:
     )
 
 plt.axis("tight")
-plt.legend(loc="upper right")
+plt.legend(loc="upper left")
 _ = plt.title("Corrupt y")
 
 # %%

@@ -1,15 +1,16 @@
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Tom Dupre la Tour <tom.dupre-la-tour@m4x.org>
+#          Olivier Grisel <olivier.grisel@ensta.org>
+#
+# License: BSD 3 clause
 
+import matplotlib.pyplot as plt
+from joblib import Memory
+import numpy as np
 import gc
 import time
 
-import matplotlib.pyplot as plt
-import numpy as np
-from joblib import Memory
-
-from sklearn.datasets import fetch_rcv1
 from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.datasets import fetch_rcv1
 from sklearn.linear_model._sag import get_auto_step_size
 
 try:
@@ -239,7 +240,7 @@ clfs = [
         SGDClassifier(
             alpha=1.0 / C / n_samples,
             penalty="l2",
-            loss="log_loss",
+            loss="log",
             fit_intercept=fit_intercept,
             verbose=0,
         ),
@@ -256,7 +257,7 @@ if lightning_clf is not None and not fit_intercept:
     alpha = 1.0 / C / n_samples
     # compute the same step_size than in LR-sag
     max_squared_sum = get_max_squared_sum(X)
-    step_size = get_auto_step_size(max_squared_sum, alpha, "log")
+    step_size = get_auto_step_size(max_squared_sum, alpha, "log", fit_intercept)
 
     clfs.append(
         (

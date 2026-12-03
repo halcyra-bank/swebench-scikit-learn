@@ -37,34 +37,32 @@ is held out with the validation stopping criterion.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Tom Dupre la Tour
+#
+# License: BSD 3 clause
 
-import sys
 import time
+import sys
 
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
 
 from sklearn import linear_model
 from sklearn.datasets import fetch_openml
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.model_selection import train_test_split
-from sklearn.utils import shuffle
 from sklearn.utils._testing import ignore_warnings
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.utils import shuffle
 
 
 def load_mnist(n_samples=None, class_0="0", class_1="8"):
     """Load MNIST, select two classes, shuffle and return only n_samples."""
     # Load data from http://openml.org/d/554
-    mnist = fetch_openml("mnist_784", version=1, as_frame=False)
+    mnist = fetch_openml("mnist_784", version=1, as_frame=False, parser="pandas")
 
     # take only two classes for binary classification
-    mask = np.logical_or(
-        mnist.target.astype(str) == str(class_0),
-        mnist.target.astype(str) == str(class_1),
-    )
+    mask = np.logical_or(mnist.target == class_0, mnist.target == class_1)
 
     X, y = shuffle(mnist.data[mask], mnist.target[mask], random_state=42)
     if n_samples is not None:

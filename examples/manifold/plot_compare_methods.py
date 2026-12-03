@@ -20,8 +20,7 @@ representation of the data in the low-dimensional space.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Jake Vanderplas -- <vanderplas@astro.washington.edu>
 
 # %%
 # Dataset preparation
@@ -32,7 +31,10 @@ representation of the data in the low-dimensional space.
 import matplotlib.pyplot as plt
 from matplotlib import ticker
 
-from sklearn import datasets, manifold
+# unused but required import for doing 3d projections with matplotlib < 3.2
+import mpl_toolkits.mplot3d  # noqa: F401
+
+from sklearn import manifold, datasets
 
 n_samples = 1500
 S_points, S_color = datasets.make_s_curve(n_samples, random_state=0)
@@ -163,37 +165,13 @@ plot_2d(S_isomap, S_color, "Isomap Embedding")
 md_scaling = manifold.MDS(
     n_components=n_components,
     max_iter=50,
+    n_init=4,
+    random_state=0,
     normalized_stress=False,
 )
-S_scaling_metric = md_scaling.fit_transform(S_points)
+S_scaling = md_scaling.fit_transform(S_points)
 
-md_scaling_nonmetric = manifold.MDS(
-    n_components=n_components,
-    max_iter=50,
-    normalized_stress=False,
-    metric_mds=False,
-)
-S_scaling_nonmetric = md_scaling_nonmetric.fit_transform(S_points)
-
-md_scaling_classical = manifold.ClassicalMDS(n_components=n_components)
-S_scaling_classical = md_scaling_classical.fit_transform(S_points)
-
-# %%
-fig, axs = plt.subplots(
-    nrows=1, ncols=3, figsize=(7, 3.5), facecolor="white", constrained_layout=True
-)
-fig.suptitle("Multidimensional scaling", size=16)
-
-mds_methods = [
-    ("Metric MDS", S_scaling_metric),
-    ("Non-metric MDS", S_scaling_nonmetric),
-    ("Classical MDS", S_scaling_classical),
-]
-for ax, method in zip(axs.flat, mds_methods):
-    name, points = method
-    add_2d_scatter(ax, points, S_color, name)
-
-plt.show()
+plot_2d(S_scaling, S_color, "Multidimensional scaling")
 
 # %%
 # Spectral embedding for non-linear dimensionality reduction
@@ -204,7 +182,7 @@ plt.show()
 # Read more in the :ref:`User Guide <spectral_embedding>`.
 
 spectral = manifold.SpectralEmbedding(
-    n_components=n_components, n_neighbors=n_neighbors, random_state=42
+    n_components=n_components, n_neighbors=n_neighbors
 )
 S_spectral = spectral.fit_transform(S_points)
 
@@ -224,7 +202,7 @@ t_sne = manifold.TSNE(
     n_components=n_components,
     perplexity=30,
     init="random",
-    max_iter=250,
+    n_iter=250,
     random_state=0,
 )
 S_t_sne = t_sne.fit_transform(S_points)

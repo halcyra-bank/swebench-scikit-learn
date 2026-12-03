@@ -1,11 +1,11 @@
-"""Random projection transformers.
+"""Random Projection transformers.
 
-Random projections are a simple and computationally efficient way to
+Random Projections are a simple and computationally efficient way to
 reduce the dimensionality of the data by trading a controlled amount
 of accuracy (as additional variance) for faster processing times and
 smaller model sizes.
 
-The dimensions and distribution of random projections matrices are
+The dimensions and distribution of Random Projections matrices are
 controlled so as to preserve the pairwise distances between any two
 samples of the dataset.
 
@@ -20,35 +20,33 @@ The main theoretical result behind the efficiency of random projection is the
   much lower dimension in such a way that distances between the points are
   nearly preserved. The map used for the embedding is at least Lipschitz,
   and can even be taken to be an orthogonal projection.
-"""
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+"""
+# Authors: Olivier Grisel <olivier.grisel@ensta.org>,
+#          Arnaud Joly <a.joly@ulg.ac.be>
+# License: BSD 3 clause
 
 import warnings
 from abc import ABCMeta, abstractmethod
 from numbers import Integral, Real
 
 import numpy as np
-import scipy.sparse as sp
 from scipy import linalg
+import scipy.sparse as sp
 
-from sklearn.base import (
-    BaseEstimator,
-    ClassNamePrefixFeaturesOutMixin,
-    TransformerMixin,
-    _fit_context,
-)
-from sklearn.exceptions import DataDimensionalityWarning
-from sklearn.utils import _align_api_if_sparse, check_random_state
-from sklearn.utils._param_validation import Interval, StrOptions, validate_params
-from sklearn.utils.extmath import safe_sparse_dot
-from sklearn.utils.random import sample_without_replacement
-from sklearn.utils.validation import check_array, check_is_fitted, validate_data
+from .base import BaseEstimator, TransformerMixin
+from .base import ClassNamePrefixFeaturesOutMixin
+
+from .utils import check_random_state
+from .utils._param_validation import Interval, StrOptions, validate_params
+from .utils.extmath import safe_sparse_dot
+from .utils.random import sample_without_replacement
+from .utils.validation import check_array, check_is_fitted
+from .exceptions import DataDimensionalityWarning
 
 __all__ = [
-    "GaussianRandomProjection",
     "SparseRandomProjection",
+    "GaussianRandomProjection",
     "johnson_lindenstrauss_min_dim",
 ]
 
@@ -57,8 +55,7 @@ __all__ = [
     {
         "n_samples": ["array-like", Interval(Real, 1, None, closed="left")],
         "eps": ["array-like", Interval(Real, 0, 1, closed="neither")],
-    },
-    prefer_skip_nested_validation=True,
+    }
 )
 def johnson_lindenstrauss_min_dim(n_samples, *, eps=0.1):
     """Find a 'safe' number of components to randomly project to.
@@ -67,8 +64,6 @@ def johnson_lindenstrauss_min_dim(n_samples, *, eps=0.1):
     distance between two points by a factor (1 +- eps) in a euclidean space
     with good probability. The projection `p` is an eps-embedding as defined
     by:
-
-    .. code-block:: text
 
       (1 - eps) ||u - v||^2 < ||p(u) - p(v)||^2 < (1 + eps) ||u - v||^2
 
@@ -79,8 +74,6 @@ def johnson_lindenstrauss_min_dim(n_samples, *, eps=0.1):
 
     The minimum number of components to guarantee the eps-embedding is
     given by:
-
-    .. code-block:: text
 
       n_components >= 4 log(n_samples) / (eps^2 / 2 - eps^3 / 3)
 
@@ -122,7 +115,7 @@ def johnson_lindenstrauss_min_dim(n_samples, *, eps=0.1):
     --------
     >>> from sklearn.random_projection import johnson_lindenstrauss_min_dim
     >>> johnson_lindenstrauss_min_dim(1e6, eps=0.5)
-    np.int64(663)
+    663
 
     >>> johnson_lindenstrauss_min_dim(1e6, eps=[0.5, 0.1, 0.01])
     array([    663,   11841, 1112658])
@@ -297,16 +290,15 @@ def _sparse_random_matrix(n_components, n_features, density="auto", random_state
         data = rng.binomial(1, 0.5, size=np.size(indices)) * 2 - 1
 
         # build the CSR structure by concatenating the rows
-        components = sp.csr_array(
+        components = sp.csr_matrix(
             (data, indices, indptr), shape=(n_components, n_features)
         )
-        components = _align_api_if_sparse(components)
 
         return np.sqrt(1 / density) / np.sqrt(n_components) * components
 
 
 class BaseRandomProjection(
-    ClassNamePrefixFeaturesOutMixin, TransformerMixin, BaseEstimator, metaclass=ABCMeta
+    TransformerMixin, BaseEstimator, ClassNamePrefixFeaturesOutMixin, metaclass=ABCMeta
 ):
     """Base class for random projections.
 
@@ -364,7 +356,6 @@ class BaseRandomProjection(
             components = components.toarray()
         return linalg.pinv(components, check_finite=False)
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """Generate a sparse random projection matrix.
 
@@ -383,8 +374,9 @@ class BaseRandomProjection(
         self : object
             BaseRandomProjection class instance.
         """
-        X = validate_data(
-            self, X, accept_sparse=["csr", "csc"], dtype=[np.float64, np.float32]
+        self._validate_params()
+        X = self._validate_data(
+            X, accept_sparse=["csr", "csc"], dtype=[np.float64, np.float32]
         )
 
         n_samples, n_features = X.shape
@@ -456,16 +448,15 @@ class BaseRandomProjection(
         X = check_array(X, dtype=[np.float64, np.float32], accept_sparse=("csr", "csc"))
 
         if self.compute_inverse_components:
-            return _align_api_if_sparse(X @ self.inverse_components_.T)
+            return X @ self.inverse_components_.T
 
         inverse_components = self._compute_inverse_components()
-        return _align_api_if_sparse(X @ inverse_components.T)
+        return X @ inverse_components.T
 
-    def __sklearn_tags__(self):
-        tags = super().__sklearn_tags__()
-        tags.transformer_tags.preserves_dtype = ["float64", "float32"]
-        tags.input_tags.sparse = True
-        return tags
+    def _more_tags(self):
+        return {
+            "preserves_dtype": [np.float64, np.float32],
+        }
 
 
 class GaussianRandomProjection(BaseRandomProjection):
@@ -474,6 +465,8 @@ class GaussianRandomProjection(BaseRandomProjection):
     The components of the random matrix are drawn from N(0, 1 / n_components).
 
     Read more in the :ref:`User Guide <gaussian_random_matrix>`.
+
+    .. versionadded:: 0.13
 
     Parameters
     ----------
@@ -524,6 +517,8 @@ class GaussianRandomProjection(BaseRandomProjection):
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -598,15 +593,11 @@ class GaussianRandomProjection(BaseRandomProjection):
             Projected array.
         """
         check_is_fitted(self)
-        X = validate_data(
-            self,
-            X,
-            accept_sparse=["csr", "csc"],
-            reset=False,
-            dtype=[np.float64, np.float32],
+        X = self._validate_data(
+            X, accept_sparse=["csr", "csc"], reset=False, dtype=[np.float64, np.float32]
         )
 
-        return _align_api_if_sparse(X @ self.components_.T)
+        return X @ self.components_.T
 
 
 class SparseRandomProjection(BaseRandomProjection):
@@ -620,13 +611,13 @@ class SparseRandomProjection(BaseRandomProjection):
     If we note `s = 1 / density` the components of the random matrix are
     drawn from:
 
-    .. code-block:: text
-
-      -sqrt(s) / sqrt(n_components)   with probability 1 / 2s
-       0                              with probability 1 - 1 / s
-      +sqrt(s) / sqrt(n_components)   with probability 1 / 2s
+      - -sqrt(s) / sqrt(n_components)   with probability 1 / 2s
+      -  0                              with probability 1 - 1 / s
+      - +sqrt(s) / sqrt(n_components)   with probability 1 / 2s
 
     Read more in the :ref:`User Guide <sparse_random_matrix>`.
+
+    .. versionadded:: 0.13
 
     Parameters
     ----------
@@ -706,6 +697,8 @@ class SparseRandomProjection(BaseRandomProjection):
     n_features_in_ : int
         Number of features seen during :term:`fit`.
 
+        .. versionadded:: 0.24
+
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
         has feature names that are all strings.
@@ -739,7 +732,7 @@ class SparseRandomProjection(BaseRandomProjection):
     (25, 2759)
     >>> # very few components are non-zero
     >>> np.mean(transformer.components_ != 0)
-    np.float64(0.0182)
+    0.0182...
     """
 
     _parameter_constraints: dict = {
@@ -806,14 +799,8 @@ class SparseRandomProjection(BaseRandomProjection):
             `dense_output = False`.
         """
         check_is_fitted(self)
-        X = validate_data(
-            self,
-            X,
-            accept_sparse=["csr", "csc"],
-            reset=False,
-            dtype=[np.float64, np.float32],
+        X = self._validate_data(
+            X, accept_sparse=["csr", "csc"], reset=False, dtype=[np.float64, np.float32]
         )
 
-        return _align_api_if_sparse(
-            safe_sparse_dot(X, self.components_.T, dense_output=self.dense_output)
-        )
+        return safe_sparse_dot(X, self.components_.T, dense_output=self.dense_output)

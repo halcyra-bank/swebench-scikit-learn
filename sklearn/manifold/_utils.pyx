@@ -1,18 +1,19 @@
-import numpy as np
-
 from libc cimport math
-from libc.math cimport INFINITY
+import numpy as np
+cimport numpy as cnp
 
-from sklearn.utils._typedefs cimport float32_t, float64_t
+
+
+cdef extern from "numpy/npy_math.h":
+    float NPY_INFINITY
 
 
 cdef float EPSILON_DBL = 1e-8
 cdef float PERPLEXITY_TOLERANCE = 1e-5
 
-
 # TODO: have this function support float32 and float64 and preserve inputs' dtypes.
 def _binary_search_perplexity(
-        const float32_t[:, :] sqdistances,
+        const cnp.float32_t[:, :] sqdistances,
         float desired_perplexity,
         int verbose):
     """Binary search for sigmas of conditional Gaussians.
@@ -58,20 +59,20 @@ def _binary_search_perplexity(
     cdef double entropy
     cdef double sum_Pi
     cdef double sum_disti_Pi
-    cdef long i, j
+    cdef long i, j, l
 
     # This array is later used as a 32bit array. It has multiple intermediate
     # floating point additions that benefit from the extra precision
-    cdef float64_t[:, :] P = np.zeros(
+    cdef cnp.float64_t[:, :] P = np.zeros(
         (n_samples, n_neighbors), dtype=np.float64)
 
     for i in range(n_samples):
-        beta_min = -INFINITY
-        beta_max = INFINITY
+        beta_min = -NPY_INFINITY
+        beta_max = NPY_INFINITY
         beta = 1.0
 
         # Binary search of precision for i-th conditional distribution
-        for _ in range(n_steps):
+        for l in range(n_steps):
             # Compute current entropy and corresponding probabilities
             # computed just over the nearest neighbors or over all data
             # if we're not using neighbors
@@ -97,13 +98,13 @@ def _binary_search_perplexity(
 
             if entropy_diff > 0.0:
                 beta_min = beta
-                if beta_max == INFINITY:
+                if beta_max == NPY_INFINITY:
                     beta *= 2.0
                 else:
                     beta = (beta + beta_max) / 2.0
             else:
                 beta_max = beta
-                if beta_min == -INFINITY:
+                if beta_min == -NPY_INFINITY:
                     beta /= 2.0
                 else:
                     beta = (beta + beta_min) / 2.0

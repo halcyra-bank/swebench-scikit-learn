@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """
 ================================================================
 Using KBinsDiscretizer to discretize continuous features
@@ -27,11 +28,12 @@ up the data anywhere.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Andreas Müller
+#         Hanmin Qin <qinhanmin2005@sina.com>
+# License: BSD 3 clause
 
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib.pyplot as plt
 
 from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import KBinsDiscretizer
@@ -44,9 +46,7 @@ y = np.sin(X) + rnd.normal(size=len(X)) / 3
 X = X.reshape(-1, 1)
 
 # transform the dataset with KBinsDiscretizer
-enc = KBinsDiscretizer(
-    n_bins=10, encode="onehot", quantile_method="averaged_inverted_cdf"
-)
+enc = KBinsDiscretizer(n_bins=10, encode="onehot")
 X_binned = enc.fit_transform(X)
 
 # predict with original dataset

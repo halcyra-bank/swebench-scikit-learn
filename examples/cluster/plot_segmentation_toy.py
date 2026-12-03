@@ -26,8 +26,9 @@ separating the objects one from the other, and not from the background.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors:  Emmanuelle Gouillart <emmanuelle.gouillart@normalesup.org>
+#           Gael Varoquaux <gael.varoquaux@normalesup.org>
+# License: BSD 3 clause
 
 # %%
 # Generate the data
@@ -77,9 +78,8 @@ graph.data = np.exp(-graph.data / graph.data.std())
 # %%
 # Here we perform spectral clustering using the arpack solver since amg is
 # numerically unstable on this example. We then plot the results.
-import matplotlib.pyplot as plt
-
 from sklearn.cluster import spectral_clustering
+import matplotlib.pyplot as plt
 
 labels = spectral_clustering(graph, n_clusters=4, eigen_solver="arpack")
 label_im = np.full(mask.shape, -1.0)

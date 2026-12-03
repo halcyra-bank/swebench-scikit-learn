@@ -1,53 +1,50 @@
-import itertools
+import pytest
 import warnings
-from functools import partial
 
 import numpy as np
-import pytest
+from functools import partial
+import itertools
 
 import sklearn
+
 from sklearn.base import clone
-from sklearn.decomposition import (
-    DictionaryLearning,
-    MiniBatchDictionaryLearning,
-    SparseCoder,
-    dict_learning,
-    dict_learning_online,
-    sparse_encode,
-)
-from sklearn.decomposition._dict_learning import _update_dict
+
 from sklearn.exceptions import ConvergenceWarning
+
 from sklearn.utils import check_array
-from sklearn.utils._testing import (
-    TempMemmap,
-    assert_allclose,
-    assert_array_almost_equal,
-    assert_array_equal,
-    ignore_warnings,
-    skip_if_use_threading_backend_with_high_parallelism,
-)
-from sklearn.utils.estimator_checks import (
-    check_transformer_data_not_an_array,
-    check_transformer_general,
-    check_transformers_unfitted,
-)
 from sklearn.utils.parallel import Parallel
+
+from sklearn.utils._testing import assert_allclose
+from sklearn.utils._testing import assert_array_almost_equal
+from sklearn.utils._testing import assert_array_equal
+from sklearn.utils._testing import ignore_warnings
+from sklearn.utils._testing import TempMemmap
+
+from sklearn.decomposition import DictionaryLearning
+from sklearn.decomposition import MiniBatchDictionaryLearning
+from sklearn.decomposition import SparseCoder
+from sklearn.decomposition import dict_learning
+from sklearn.decomposition import dict_learning_online
+from sklearn.decomposition import sparse_encode
+from sklearn.utils.estimator_checks import check_transformer_data_not_an_array
+from sklearn.utils.estimator_checks import check_transformer_general
+from sklearn.utils.estimator_checks import check_transformers_unfitted
+
+from sklearn.decomposition._dict_learning import _update_dict
+
 
 rng_global = np.random.RandomState(0)
 n_samples, n_features = 10, 8
 X = rng_global.randn(n_samples, n_features)
 
 
-# TODO: remove mark once loky bug is fixed:
-# https://github.com/joblib/loky/issues/458
-@pytest.mark.thread_unsafe
 def test_sparse_encode_shapes_omp():
     rng = np.random.RandomState(0)
     algorithms = ["omp", "lasso_lars", "lasso_cd", "lars", "threshold"]
     for n_components, n_samples in itertools.product([1, 5], [1, 9]):
         X_ = rng.randn(n_samples, n_features)
         dictionary = rng.randn(n_components, n_features)
-        for algorithm, n_jobs in itertools.product(algorithms, [1, 2]):
+        for algorithm, n_jobs in itertools.product(algorithms, [1, 3]):
             code = sparse_encode(X_, dictionary, algorithm=algorithm, n_jobs=n_jobs)
             assert code.shape == (n_samples, n_components)
 
@@ -90,7 +87,7 @@ def test_max_iter():
         return D
 
     transform_algorithm = "lasso_cd"
-    resolution = 256
+    resolution = 1024
     subsampling = 3  # subsampling factor
     n_components = resolution // subsampling
 
@@ -100,7 +97,7 @@ def test_max_iter():
             ricker_matrix(
                 width=w, resolution=resolution, n_components=n_components // 5
             )
-            for w in (10, 50, 100, 500)
+            for w in (10, 50, 100, 500, 1000)
         )
     ]
 
@@ -121,7 +118,7 @@ def test_max_iter():
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
         model = SparseCoder(
-            D_multi, transform_algorithm=transform_algorithm, transform_max_iter=500
+            D_multi, transform_algorithm=transform_algorithm, transform_max_iter=2000
         )
         model.fit_transform(X)
 
@@ -206,24 +203,15 @@ def test_dict_learning_reconstruction():
     )
     code = dico.fit(X).transform(X)
     assert_array_almost_equal(np.dot(code, dico.components_), X)
-    assert_array_almost_equal(dico.inverse_transform(code), X)
 
     dico.set_params(transform_algorithm="lasso_lars")
     code = dico.transform(X)
     assert_array_almost_equal(np.dot(code, dico.components_), X, decimal=2)
-    assert_array_almost_equal(dico.inverse_transform(code), X, decimal=2)
-
-    # test error raised for wrong code size
-    with pytest.raises(ValueError, match="Expected 12, got 11."):
-        dico.inverse_transform(code[:, :-1])
 
     # used to test lars here too, but there's no guarantee the number of
     # nonzero atoms is right.
 
 
-# TODO: remove mark once loky bug is fixed:
-# https://github.com/joblib/loky/issues/458
-@pytest.mark.thread_unsafe
 def test_dict_learning_reconstruction_parallel():
     # regression test that parallel reconstruction works with n_jobs>1
     n_components = 12
@@ -242,9 +230,6 @@ def test_dict_learning_reconstruction_parallel():
     assert_array_almost_equal(np.dot(code, dico.components_), X, decimal=2)
 
 
-# TODO: remove mark once loky bug is fixed:
-# https://github.com/joblib/loky/issues/458
-@pytest.mark.thread_unsafe
 def test_dict_learning_lassocd_readonly_data():
     n_components = 12
     with TempMemmap(X) as X_read_only:
@@ -284,17 +269,12 @@ def test_dict_learning_split():
         n_components, transform_algorithm="threshold", random_state=0
     )
     code = dico.fit(X).transform(X)
-    Xr = dico.inverse_transform(code)
-
     dico.split_sign = True
     split_code = dico.transform(X)
 
     assert_array_almost_equal(
         split_code[:, :n_components] - split_code[:, n_components:], code
     )
-
-    Xr2 = dico.inverse_transform(split_code)
-    assert_array_almost_equal(Xr, Xr2)
 
 
 def test_dict_learning_online_shapes():
@@ -417,8 +397,8 @@ def test_dict_learning_online_positivity(positive_code, positive_dict):
 def test_dict_learning_online_verbosity():
     # test verbosity for better coverage
     n_components = 5
-    import sys
     from io import StringIO
+    import sys
 
     old_stdout = sys.stdout
     try:
@@ -612,18 +592,15 @@ def test_sparse_coder_estimator():
     V /= np.sum(V**2, axis=1)[:, np.newaxis]
     coder = SparseCoder(
         dictionary=V, transform_algorithm="lasso_lars", transform_alpha=0.001
-    )
-    code = coder.fit_transform(X)
-    Xr = coder.inverse_transform(code)
-    assert not np.all(code == 0)
-    assert np.sqrt(np.sum((np.dot(code, V) - X) ** 2)) < 0.1
-    np.testing.assert_allclose(Xr, np.dot(code, V))
+    ).transform(X)
+    assert not np.all(coder == 0)
+    assert np.sqrt(np.sum((np.dot(coder, V) - X) ** 2)) < 0.1
 
 
 def test_sparse_coder_estimator_clone():
     n_components = 12
     rng = np.random.RandomState(0)
-    V = rng.normal(size=(n_components, n_features))  # random init
+    V = rng.randn(n_components, n_features)  # random init
     V /= np.sum(V**2, axis=1)[:, np.newaxis]
     coder = SparseCoder(
         dictionary=V, transform_algorithm="lasso_lars", transform_alpha=0.001
@@ -632,13 +609,12 @@ def test_sparse_coder_estimator_clone():
     assert id(cloned) != id(coder)
     np.testing.assert_allclose(cloned.dictionary, coder.dictionary)
     assert id(cloned.dictionary) != id(coder.dictionary)
+    assert cloned.n_components_ == coder.n_components_
+    assert cloned.n_features_in_ == coder.n_features_in_
     data = np.random.rand(n_samples, n_features).astype(np.float32)
     np.testing.assert_allclose(cloned.transform(data), coder.transform(data))
 
 
-# TODO: remove mark once loky bug is fixed:
-# https://github.com/joblib/loky/issues/458
-@pytest.mark.thread_unsafe
 def test_sparse_coder_parallel_mmap():
     # Non-regression test for:
     # https://github.com/scikit-learn/scikit-learn/issues/5956
@@ -676,22 +652,46 @@ def test_sparse_coder_common_transformer():
 
 def test_sparse_coder_n_features_in():
     d = np.array([[1, 2, 3], [1, 2, 3]])
-    X = np.array([[1, 2, 3]])
     sc = SparseCoder(d)
-    sc.fit(X)
     assert sc.n_features_in_ == d.shape[1]
 
 
-def test_sparse_encoder_feature_number_error():
-    n_components = 10
-    rng = np.random.RandomState(0)
-    D = rng.uniform(size=(n_components, n_features))
-    X = rng.uniform(size=(n_samples, n_features + 1))
-    coder = SparseCoder(D)
-    with pytest.raises(
-        ValueError, match="Dictionary and X have different numbers of features"
-    ):
-        coder.fit(X)
+def test_minibatch_dict_learning_n_iter_deprecated():
+    # check the deprecation warning of n_iter
+    # TODO(1.4) remove
+    depr_msg = (
+        "'n_iter' is deprecated in version 1.1 and will be removed in version 1.4"
+    )
+    est = MiniBatchDictionaryLearning(
+        n_components=2, batch_size=4, n_iter=5, random_state=0
+    )
+
+    with pytest.warns(FutureWarning, match=depr_msg):
+        est.fit(X)
+
+
+@pytest.mark.parametrize(
+    "arg, val",
+    [
+        ("iter_offset", 0),
+        ("inner_stats", None),
+        ("return_inner_stats", False),
+        ("return_n_iter", False),
+        ("n_iter", 5),
+    ],
+)
+def test_dict_learning_online_deprecated_args(arg, val):
+    # check the deprecation warning for the deprecated args of
+    # dict_learning_online
+    # TODO(1.4) remove
+    depr_msg = (
+        f"'{arg}' is deprecated in version 1.1 and will be removed in version 1.4."
+    )
+
+    with pytest.warns(FutureWarning, match=depr_msg):
+        dict_learning_online(
+            X, n_components=2, batch_size=4, random_state=0, **{arg: val}
+        )
 
 
 def test_update_dict():
@@ -717,7 +717,15 @@ def test_update_dict():
     assert_allclose(newd_batch, newd_online)
 
 
-@skip_if_use_threading_backend_with_high_parallelism
+# TODO(1.4) remove
+def test_dict_learning_online_n_iter_deprecated():
+    # Check that an error is raised when a deprecated argument is set when max_iter
+    # is also set.
+    msg = "The following arguments are incompatible with 'max_iter'"
+    with pytest.raises(ValueError, match=msg):
+        dict_learning_online(X, max_iter=10, return_inner_stats=True)
+
+
 @pytest.mark.parametrize(
     "algorithm", ("lasso_lars", "lasso_cd", "lars", "threshold", "omp")
 )
@@ -752,7 +760,6 @@ def test_sparse_encode_numerical_consistency(algorithm):
     assert_allclose(code_32, code_64, rtol=rtol)
 
 
-@skip_if_use_threading_backend_with_high_parallelism
 @pytest.mark.parametrize(
     "transform_algorithm", ("lasso_lars", "lasso_cd", "lars", "threshold", "omp")
 )
@@ -771,7 +778,6 @@ def test_sparse_coder_dtype_match(data_type, transform_algorithm):
     assert code.dtype == data_type
 
 
-@skip_if_use_threading_backend_with_high_parallelism
 @pytest.mark.parametrize("fit_algorithm", ("lars", "cd"))
 @pytest.mark.parametrize(
     "transform_algorithm", ("lasso_lars", "lasso_cd", "lars", "threshold", "omp")
@@ -803,7 +809,6 @@ def test_dictionary_learning_dtype_match(
     assert dict_learner.transform(X.astype(data_type)).dtype == expected_type
 
 
-@skip_if_use_threading_backend_with_high_parallelism
 @pytest.mark.parametrize("fit_algorithm", ("lars", "cd"))
 @pytest.mark.parametrize(
     "transform_algorithm", ("lasso_lars", "lasso_cd", "lars", "threshold", "omp")
@@ -841,7 +846,6 @@ def test_minibatch_dictionary_learning_dtype_match(
     assert dict_learner._B.dtype == expected_type
 
 
-@skip_if_use_threading_backend_with_high_parallelism
 @pytest.mark.parametrize("method", ("lars", "cd"))
 @pytest.mark.parametrize(
     "data_type, expected_type",
@@ -870,7 +874,7 @@ def test_dict_learning_dtype_match(data_type, expected_type, method):
 @pytest.mark.parametrize("method", ("lars", "cd"))
 def test_dict_learning_numerical_consistency(method):
     # verify numerically consistent among np.float32 and np.float64
-    rtol = 1e-4
+    rtol = 1e-6
     n_components = 4
     alpha = 2
 
@@ -903,7 +907,6 @@ def test_dict_learning_numerical_consistency(method):
     assert np.count_nonzero(U_64 != 0.0) == np.count_nonzero(U_32 != 0.0)
 
 
-@skip_if_use_threading_backend_with_high_parallelism
 @pytest.mark.parametrize("method", ("lars", "cd"))
 @pytest.mark.parametrize(
     "data_type, expected_type",
@@ -940,24 +943,18 @@ def test_dict_learning_online_numerical_consistency(method):
     U_64, V_64 = dict_learning_online(
         X.astype(np.float64),
         n_components=n_components,
-        max_iter=1_000,
         alpha=alpha,
         batch_size=10,
         random_state=0,
         method=method,
-        tol=0.0,
-        max_no_improvement=None,
     )
     U_32, V_32 = dict_learning_online(
         X.astype(np.float32),
         n_components=n_components,
-        max_iter=1_000,
         alpha=alpha,
         batch_size=10,
         random_state=0,
         method=method,
-        tol=0.0,
-        max_no_improvement=None,
     )
 
     # Optimal solution (U*, V*) is not unique.
@@ -977,7 +974,7 @@ def test_dict_learning_online_numerical_consistency(method):
 @pytest.mark.parametrize(
     "estimator",
     [
-        SparseCoder(rng_global.uniform(size=(n_features, n_features))),
+        SparseCoder(X.T),
         DictionaryLearning(),
         MiniBatchDictionaryLearning(batch_size=4, max_iter=10),
     ],
@@ -985,7 +982,6 @@ def test_dict_learning_online_numerical_consistency(method):
 )
 def test_get_feature_names_out(estimator):
     """Check feature names for dict learning estimators."""
-    estimator = clone(estimator)
     estimator.fit(X)
     n_components = X.shape[1]
 
@@ -997,9 +993,6 @@ def test_get_feature_names_out(estimator):
     )
 
 
-# TODO: remove mark once loky bug is fixed:
-# https://github.com/joblib/loky/issues/458
-@pytest.mark.thread_unsafe
 def test_cd_work_on_joblib_memmapped_data(monkeypatch):
     monkeypatch.setattr(
         sklearn.decomposition._dict_learning,
@@ -1021,3 +1014,14 @@ def test_cd_work_on_joblib_memmapped_data(monkeypatch):
 
     # This must run and complete without error.
     dict_learner.fit(X_train)
+
+
+# TODO(1.4) remove
+def test_minibatch_dictionary_learning_warns_and_ignore_n_iter():
+    """Check that we always raise a warning when `n_iter` is set even if it is
+    ignored if `max_iter` is set.
+    """
+    warn_msg = "'n_iter' is deprecated in version 1.1"
+    with pytest.warns(FutureWarning, match=warn_msg):
+        model = MiniBatchDictionaryLearning(batch_size=256, n_iter=2, max_iter=2).fit(X)
+    assert model.n_iter_ == 2

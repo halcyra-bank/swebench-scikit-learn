@@ -13,21 +13,22 @@ the target function besides monotonicity. For comparison a linear regression is
 also presented.
 
 The plot on the right-hand side shows the model prediction function that
-results from the linear interpolation of threshold points. The threshold
+results from the linear interpolation of thresholds points. The thresholds
 points are a subset of the training input observations and their matching
 target values are computed by the isotonic non-parametric fit.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Nelle Varoquaux <nelle.varoquaux@gmail.com>
+#         Alexandre Gramfort <alexandre.gramfort@inria.fr>
+# License: BSD
 
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
 
-from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LinearRegression
+from sklearn.isotonic import IsotonicRegression
 from sklearn.utils import check_random_state
 
 n = 100

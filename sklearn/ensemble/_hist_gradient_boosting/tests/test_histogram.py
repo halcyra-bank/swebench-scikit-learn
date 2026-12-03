@@ -1,20 +1,20 @@
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose, assert_array_equal
 
-from sklearn.ensemble._hist_gradient_boosting.common import (
-    G_H_DTYPE,
-    HISTOGRAM_DTYPE,
-    X_BINNED_DTYPE,
-)
+from numpy.testing import assert_allclose
+from numpy.testing import assert_array_equal
+
 from sklearn.ensemble._hist_gradient_boosting.histogram import (
-    _build_histogram,
     _build_histogram_naive,
+    _build_histogram,
     _build_histogram_no_hessian,
-    _build_histogram_root,
     _build_histogram_root_no_hessian,
+    _build_histogram_root,
     _subtract_histograms,
 )
+from sklearn.ensemble._hist_gradient_boosting.common import HISTOGRAM_DTYPE
+from sklearn.ensemble._hist_gradient_boosting.common import G_H_DTYPE
+from sklearn.ensemble._hist_gradient_boosting.common import X_BINNED_DTYPE
 
 
 @pytest.mark.parametrize("build_func", [_build_histogram_naive, _build_histogram])
@@ -26,16 +26,9 @@ def test_build_histogram(build_func):
     ordered_hessians = np.array([1, 1, 2], dtype=G_H_DTYPE)
 
     sample_indices = np.array([0, 2, 3], dtype=np.uint32)
-    n_bins = 3
-    hist = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
+    hist = np.zeros((1, 3), dtype=HISTOGRAM_DTYPE)
     build_func(
-        0,
-        n_bins,
-        sample_indices,
-        binned_feature,
-        ordered_gradients,
-        ordered_hessians,
-        hist,
+        0, sample_indices, binned_feature, ordered_gradients, ordered_hessians, hist
     )
     hist = hist[0]
     assert_array_equal(hist["count"], [2, 1, 0])
@@ -47,15 +40,9 @@ def test_build_histogram(build_func):
     ordered_gradients = np.array([0, 1, 3, 0, 1], dtype=G_H_DTYPE)
     ordered_hessians = np.array([1, 1, 2, 1, 0], dtype=G_H_DTYPE)
 
-    hist = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
+    hist = np.zeros((1, 3), dtype=HISTOGRAM_DTYPE)
     build_func(
-        0,
-        n_bins,
-        sample_indices,
-        binned_feature,
-        ordered_gradients,
-        ordered_hessians,
-        hist,
+        0, sample_indices, binned_feature, ordered_gradients, ordered_hessians, hist
     )
     hist = hist[0]
     assert_array_equal(hist["count"], [2, 2, 1])
@@ -78,26 +65,19 @@ def test_histogram_sample_order_independence():
     ordered_gradients = rng.randn(n_sub_samples).astype(G_H_DTYPE)
     hist_gc = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     _build_histogram_no_hessian(
-        0, n_bins, sample_indices, binned_feature, ordered_gradients, hist_gc
+        0, sample_indices, binned_feature, ordered_gradients, hist_gc
     )
 
     ordered_hessians = rng.exponential(size=n_sub_samples).astype(G_H_DTYPE)
     hist_ghc = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     _build_histogram(
-        0,
-        n_bins,
-        sample_indices,
-        binned_feature,
-        ordered_gradients,
-        ordered_hessians,
-        hist_ghc,
+        0, sample_indices, binned_feature, ordered_gradients, ordered_hessians, hist_ghc
     )
 
     permutation = rng.permutation(n_sub_samples)
     hist_gc_perm = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     _build_histogram_no_hessian(
         0,
-        n_bins,
         sample_indices[permutation],
         binned_feature,
         ordered_gradients[permutation],
@@ -107,7 +87,6 @@ def test_histogram_sample_order_independence():
     hist_ghc_perm = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     _build_histogram(
         0,
-        n_bins,
         sample_indices[permutation],
         binned_feature,
         ordered_gradients[permutation],
@@ -129,13 +108,12 @@ def test_histogram_sample_order_independence():
 
 
 @pytest.mark.parametrize("constant_hessian", [True, False])
-@pytest.mark.parametrize("n_samples", [3, 10, 1001])
-@pytest.mark.parametrize("n_bins", [2, 5, 256])
-def test_unrolled_equivalent_to_naive(constant_hessian, n_samples, n_bins):
+def test_unrolled_equivalent_to_naive(constant_hessian):
     # Make sure the different unrolled histogram computations give the same
-    # results as the naive one. Few bins means that consecutive samples often
-    # fall into the same bin, n_bins=2 even puts all samples into the first bin.
+    # results as the naive one.
     rng = np.random.RandomState(42)
+    n_samples = 10
+    n_bins = 5
     sample_indices = np.arange(n_samples).astype(np.uint32)
     binned_feature = rng.randint(0, n_bins - 1, size=n_samples, dtype=np.uint8)
     ordered_gradients = rng.randn(n_samples).astype(G_H_DTYPE)
@@ -150,27 +128,18 @@ def test_unrolled_equivalent_to_naive(constant_hessian, n_samples, n_bins):
     hist_ghc = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     hist_naive = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
 
-    _build_histogram_root_no_hessian(
-        0, n_bins, binned_feature, ordered_gradients, hist_gc_root
-    )
+    _build_histogram_root_no_hessian(0, binned_feature, ordered_gradients, hist_gc_root)
     _build_histogram_root(
-        0, n_bins, binned_feature, ordered_gradients, ordered_hessians, hist_ghc_root
+        0, binned_feature, ordered_gradients, ordered_hessians, hist_ghc_root
     )
     _build_histogram_no_hessian(
-        0, n_bins, sample_indices, binned_feature, ordered_gradients, hist_gc
+        0, sample_indices, binned_feature, ordered_gradients, hist_gc
     )
     _build_histogram(
-        0,
-        n_bins,
-        sample_indices,
-        binned_feature,
-        ordered_gradients,
-        ordered_hessians,
-        hist_ghc,
+        0, sample_indices, binned_feature, ordered_gradients, ordered_hessians, hist_ghc
     )
     _build_histogram_naive(
         0,
-        n_bins,
         sample_indices,
         binned_feature,
         ordered_gradients,
@@ -210,12 +179,11 @@ def test_hist_subtraction(constant_hessian):
     hist_parent = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     if constant_hessian:
         _build_histogram_no_hessian(
-            0, n_bins, sample_indices, binned_feature, ordered_gradients, hist_parent
+            0, sample_indices, binned_feature, ordered_gradients, hist_parent
         )
     else:
         _build_histogram(
             0,
-            n_bins,
             sample_indices,
             binned_feature,
             ordered_gradients,
@@ -231,17 +199,11 @@ def test_hist_subtraction(constant_hessian):
     hist_left = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     if constant_hessian:
         _build_histogram_no_hessian(
-            0,
-            n_bins,
-            sample_indices_left,
-            binned_feature,
-            ordered_gradients_left,
-            hist_left,
+            0, sample_indices_left, binned_feature, ordered_gradients_left, hist_left
         )
     else:
         _build_histogram(
             0,
-            n_bins,
             sample_indices_left,
             binned_feature,
             ordered_gradients_left,
@@ -255,17 +217,11 @@ def test_hist_subtraction(constant_hessian):
     hist_right = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
     if constant_hessian:
         _build_histogram_no_hessian(
-            0,
-            n_bins,
-            sample_indices_right,
-            binned_feature,
-            ordered_gradients_right,
-            hist_right,
+            0, sample_indices_right, binned_feature, ordered_gradients_right, hist_right
         )
     else:
         _build_histogram(
             0,
-            n_bins,
             sample_indices_right,
             binned_feature,
             ordered_gradients_right,
@@ -273,10 +229,10 @@ def test_hist_subtraction(constant_hessian):
             hist_right,
         )
 
-    hist_left_sub = np.copy(hist_parent)
-    hist_right_sub = np.copy(hist_parent)
-    _subtract_histograms(0, n_bins, hist_left_sub, hist_right)
-    _subtract_histograms(0, n_bins, hist_right_sub, hist_left)
+    hist_left_sub = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
+    hist_right_sub = np.zeros((1, n_bins), dtype=HISTOGRAM_DTYPE)
+    _subtract_histograms(0, n_bins, hist_parent, hist_right, hist_left_sub)
+    _subtract_histograms(0, n_bins, hist_parent, hist_left, hist_right_sub)
 
     for key in ("count", "sum_hessians", "sum_gradients"):
         assert_allclose(hist_left[key], hist_left_sub[key], rtol=1e-6)

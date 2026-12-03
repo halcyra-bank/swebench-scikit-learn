@@ -1,6 +1,5 @@
 #include <stdlib.h>
-#define PY_SSIZE_T_CLEAN
-#include <Python.h>
+#include <numpy/arrayobject.h>
 #include "svm.h"
 #include "_svm_cython_blas_helpers.h"
 
@@ -13,7 +12,7 @@
 /*
  * Convert scipy.sparse.csr to libsvm's sparse data structure
  */
-struct svm_csr_node **csr_to_libsvm (double *values, int* indices, int* indptr, int n_samples)
+struct svm_csr_node **csr_to_libsvm (double *values, int* indices, int* indptr, npy_int n_samples)
 {
     struct svm_csr_node **sparse, *temp;
     int i, j=0, k=0, n;
@@ -83,8 +82,8 @@ struct svm_parameter * set_parameter(int svm_type, int kernel_type, int degree,
  *
  * TODO: precomputed kernel.
  */
-struct svm_csr_problem * csr_set_problem (char *values, Py_ssize_t *n_indices,
-		char *indices, Py_ssize_t *n_indptr, char *indptr, char *Y,
+struct svm_csr_problem * csr_set_problem (char *values, npy_intp *n_indices,
+		char *indices, npy_intp *n_indptr, char *indptr, char *Y,
                 char *sample_weight, int kernel_type) {
 
     struct svm_csr_problem *problem;
@@ -106,8 +105,8 @@ struct svm_csr_problem * csr_set_problem (char *values, Py_ssize_t *n_indices,
 
 
 struct svm_csr_model *csr_set_model(struct svm_parameter *param, int nr_class,
-                            char *SV_data, Py_ssize_t *SV_indices_dims,
-                            char *SV_indices, Py_ssize_t *SV_indptr_dims,
+                            char *SV_data, npy_intp *SV_indices_dims,
+                            char *SV_indices, npy_intp *SV_indptr_dims,
                             char *SV_intptr,
                             char *sv_coef, char *rho, char *nSV,
                             char *probA, char *probB)
@@ -213,8 +212,8 @@ model_error:
 /*
  * Copy support vectors into a scipy.sparse.csr matrix
  */
-int csr_copy_SV (char *data, Py_ssize_t *n_indices,
-		char *indices, Py_ssize_t *n_indptr, char *indptr,
+int csr_copy_SV (char *data, npy_intp *n_indices,
+		char *indices, npy_intp *n_indptr, char *indptr,
 		struct svm_csr_model *model, int n_features)
 {
 	int i, j, k=0, index;
@@ -237,9 +236,9 @@ int csr_copy_SV (char *data, Py_ssize_t *n_indices,
 }
 
 /* get number of nonzero coefficients in support vectors */
-Py_ssize_t get_nonzero_SV (struct svm_csr_model *model) {
+npy_intp get_nonzero_SV (struct svm_csr_model *model) {
 	int i, j;
-	Py_ssize_t count=0;
+	npy_intp count=0;
 	for (i=0; i<model->l; ++i) {
 		j = 0;
 		while (model->SV[i][j].index != -1) {
@@ -254,12 +253,12 @@ Py_ssize_t get_nonzero_SV (struct svm_csr_model *model) {
 /*
  * Predict using a model, where data is expected to be encoded into a csr matrix.
  */
-int csr_copy_predict (Py_ssize_t *data_size, char *data, Py_ssize_t *index_size,
-		char *index, Py_ssize_t *intptr_size, char *intptr, struct svm_csr_model *model,
+int csr_copy_predict (npy_intp *data_size, char *data, npy_intp *index_size,
+		char *index, npy_intp *intptr_size, char *intptr, struct svm_csr_model *model,
 		char *dec_values, BlasFunctions *blas_functions) {
     double *t = (double *) dec_values;
     struct svm_csr_node **predict_nodes;
-    Py_ssize_t i;
+    npy_intp i;
 
     predict_nodes = csr_to_libsvm((double *) data, (int *) index,
                                   (int *) intptr, intptr_size[0]-1);
@@ -275,11 +274,11 @@ int csr_copy_predict (Py_ssize_t *data_size, char *data, Py_ssize_t *index_size,
     return 0;
 }
 
-int csr_copy_predict_values (Py_ssize_t *data_size, char *data, Py_ssize_t *index_size,
-                char *index, Py_ssize_t *intptr_size, char *intptr, struct svm_csr_model *model,
+int csr_copy_predict_values (npy_intp *data_size, char *data, npy_intp *index_size,
+                char *index, npy_intp *intptr_size, char *intptr, struct svm_csr_model *model,
                 char *dec_values, int nr_class, BlasFunctions *blas_functions) {
     struct svm_csr_node **predict_nodes;
-    Py_ssize_t i;
+    npy_intp i;
 
     predict_nodes = csr_to_libsvm((double *) data, (int *) index,
                                   (int *) intptr, intptr_size[0]-1);
@@ -297,12 +296,12 @@ int csr_copy_predict_values (Py_ssize_t *data_size, char *data, Py_ssize_t *inde
     return 0;
 }
 
-int csr_copy_predict_proba (Py_ssize_t *data_size, char *data, Py_ssize_t *index_size,
-		char *index, Py_ssize_t *intptr_size, char *intptr, struct svm_csr_model *model,
+int csr_copy_predict_proba (npy_intp *data_size, char *data, npy_intp *index_size,
+		char *index, npy_intp *intptr_size, char *intptr, struct svm_csr_model *model,
 		char *dec_values, BlasFunctions *blas_functions) {
 
     struct svm_csr_node **predict_nodes;
-    Py_ssize_t i;
+    npy_intp i;
     int m = model->nr_class;
 
     predict_nodes = csr_to_libsvm((double *) data, (int *) index,
@@ -320,15 +319,15 @@ int csr_copy_predict_proba (Py_ssize_t *data_size, char *data, Py_ssize_t *index
 }
 
 
-Py_ssize_t get_nr(struct svm_csr_model *model)
+npy_intp get_nr(struct svm_csr_model *model)
 {
-    return (Py_ssize_t) model->nr_class;
+    return (npy_intp) model->nr_class;
 }
 
-void copy_intercept(char *data, struct svm_csr_model *model, Py_ssize_t *dims)
+void copy_intercept(char *data, struct svm_csr_model *model, npy_intp *dims)
 {
     /* intercept = -rho */
-    Py_ssize_t i, n = dims[0];
+    npy_intp i, n = dims[0];
     double t, *ddata = (double *) data;
     for (i=0; i<n; ++i) {
         t = model->rho[i];
@@ -370,9 +369,9 @@ void copy_n_iter(char *data, struct svm_csr_model *model)
 /*
  * Get the number of support vectors in a model.
  */
-Py_ssize_t get_l(struct svm_csr_model *model)
+npy_intp get_l(struct svm_csr_model *model)
 {
-    return (Py_ssize_t) model->l;
+    return (npy_intp) model->l;
 }
 
 void copy_nSV(char *data, struct svm_csr_model *model)
@@ -391,12 +390,12 @@ void copy_label(char *data, struct svm_csr_model *model)
     memcpy(data, model->label, model->nr_class * sizeof(int));
 }
 
-void copy_probA(char *data, struct svm_csr_model *model, Py_ssize_t * dims)
+void copy_probA(char *data, struct svm_csr_model *model, npy_intp * dims)
 {
     memcpy(data, model->probA, dims[0] * sizeof(double));
 }
 
-void copy_probB(char *data, struct svm_csr_model *model, Py_ssize_t * dims)
+void copy_probB(char *data, struct svm_csr_model *model, npy_intp * dims)
 {
     memcpy(data, model->probB, dims[0] * sizeof(double));
 }

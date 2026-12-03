@@ -63,32 +63,30 @@ References
     A. Szlam et al. 2014
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Giorgio Patrini
 
-import gc
-import os.path
-import pickle
-from collections import defaultdict
-from time import time
-
-import matplotlib.pyplot as plt
 import numpy as np
 import scipy as sp
+import matplotlib.pyplot as plt
 
-from sklearn.datasets import (
-    fetch_20newsgroups_vectorized,
-    fetch_lfw_people,
-    fetch_olivetti_faces,
-    fetch_openml,
-    fetch_rcv1,
-    make_low_rank_matrix,
-    make_sparse_uncorrelated,
-)
-from sklearn.utils import gen_batches
+import gc
+import pickle
+from time import time
+from collections import defaultdict
+import os.path
+
 from sklearn.utils._arpack import _init_arpack_v0
-from sklearn.utils.extmath import randomized_svd
+from sklearn.utils import gen_batches
 from sklearn.utils.validation import check_random_state
+from sklearn.utils.extmath import randomized_svd
+from sklearn.datasets import make_low_rank_matrix, make_sparse_uncorrelated
+from sklearn.datasets import (
+    fetch_lfw_people,
+    fetch_openml,
+    fetch_20newsgroups_vectorized,
+    fetch_olivetti_faces,
+    fetch_rcv1,
+)
 
 try:
     import fbpca
@@ -188,12 +186,12 @@ def get_data(dataset_name):
         data = np.repeat(data, 10)
         row = np.random.uniform(0, small_size, sparsity)
         col = np.random.uniform(0, small_size, sparsity)
-        X = sp.sparse.csr_array((data, (row, col)), shape=(size, small_size))
+        X = sp.sparse.csr_matrix((data, (row, col)), shape=(size, small_size))
         del data
         del row
         del col
     else:
-        X = fetch_openml(dataset_name).data
+        X = fetch_openml(dataset_name, parser="auto").data
     return X
 
 
@@ -344,6 +342,7 @@ def scalable_frobenius_norm_discrepancy(X, U, s, V):
 
 
 def bench_a(X, dataset_name, power_iter, n_oversamples, n_comps):
+
     all_time = defaultdict(list)
     if enable_spectral_norm:
         all_spectral = defaultdict(list)
@@ -399,6 +398,7 @@ def bench_a(X, dataset_name, power_iter, n_oversamples, n_comps):
 
 
 def bench_b(power_list):
+
     n_samples, n_features = 1000, 10000
     data_params = {
         "n_samples": n_samples,

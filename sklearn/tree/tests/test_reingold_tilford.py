@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
-
-from sklearn.tree._reingold_tilford import Tree, buchheim
+from sklearn.tree._reingold_tilford import buchheim, Tree
 
 simple_tree = Tree("", 0, Tree("", 1), Tree("", 2))
 
@@ -43,7 +42,7 @@ def test_buchheim(tree, n_nodes):
     while True:
         x_at_this_depth = [node[0] for node in coordinates if node[1] == depth]
         if not x_at_this_depth:
-            # reached all leaves
+            # reached all leafs
             break
         assert len(np.unique(x_at_this_depth)) == len(x_at_this_depth)
         depth += 1

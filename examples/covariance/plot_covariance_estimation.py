@@ -13,15 +13,8 @@ example illustrates the simple regularization used in
 :ref:`shrunk_covariance` estimators. In particular, it focuses on how to
 set the amount of regularization, i.e. how to choose the bias-variance
 trade-off.
-
-.. rubric:: References
-
-.. [1] "Shrinkage Algorithms for MMSE Covariance Estimation"
-   Chen et al., IEEE Trans. on Sign. Proc., Volume 58, Issue 10, October 2010.
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
 
 # %%
 # Generate sample data
@@ -44,9 +37,8 @@ X_test = np.dot(base_X_test, coloring_matrix)
 # Compute the likelihood on test data
 # -----------------------------------
 
-from scipy import linalg
-
 from sklearn.covariance import ShrunkCovariance, empirical_covariance, log_likelihood
+from scipy import linalg
 
 # spanning a range of possible shrinkage coefficient values
 shrinkages = np.logspace(-2, 0, 30)
@@ -71,17 +63,18 @@ loglik_real = -log_likelihood(emp_cov, linalg.inv(real_cov))
 #   according to a grid of potential shrinkage parameters.
 #
 # * A close formula proposed by Ledoit and Wolf to compute
-#   the asymptotically optimal regularization parameter (minimizing an MSE
+#   the asymptotically optimal regularization parameter (minimizing a MSE
 #   criterion), yielding the :class:`~sklearn.covariance.LedoitWolf`
 #   covariance estimate.
 #
 # * An improvement of the Ledoit-Wolf shrinkage, the
-#   :class:`~sklearn.covariance.OAS`, proposed by Chen et al. [1]_. Its
+#   :class:`~sklearn.covariance.OAS`, proposed by Chen et al. Its
 #   convergence is significantly better under the assumption that the data
 #   are Gaussian, in particular for small samples.
 
-from sklearn.covariance import OAS, LedoitWolf
+
 from sklearn.model_selection import GridSearchCV
+from sklearn.covariance import LedoitWolf, OAS
 
 # GridSearch for an optimal shrinkage coefficient
 tuned_parameters = [{"shrinkage": shrinkages}]

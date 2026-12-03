@@ -2,11 +2,11 @@
 
 These routines perform some hierarchical agglomerative clustering of some
 input data.
+
+Authors : Vincent Michel, Bertrand Thirion, Alexandre Gramfort,
+          Gael Varoquaux
+License: BSD 3 clause
 """
-
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 import warnings
 from heapq import heapify, heappop, heappush, heappushpop
 from numbers import Integral, Real
@@ -15,30 +15,26 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 
-from sklearn.base import (
-    BaseEstimator,
-    ClassNamePrefixFeaturesOutMixin,
-    ClusterMixin,
-    _fit_context,
-)
-from sklearn.cluster import (
-    _hierarchical_fast as _hierarchical,
-)
-from sklearn.cluster._feature_agglomeration import AgglomerationTransform
-from sklearn.metrics import DistanceMetric
-from sklearn.metrics._dist_metrics import METRIC_MAPPING64
-from sklearn.metrics.pairwise import _VALID_METRICS, paired_distances
-from sklearn.utils import check_array
-from sklearn.utils._fast_dict import IntFloatDict
-from sklearn.utils._param_validation import (
-    HasMethods,
+from ..base import BaseEstimator, ClusterMixin, ClassNamePrefixFeaturesOutMixin
+from ..metrics.pairwise import paired_distances
+from ..metrics.pairwise import _VALID_METRICS
+from ..metrics import DistanceMetric
+from ..metrics._dist_metrics import METRIC_MAPPING
+from ..utils import check_array
+from ..utils._fast_dict import IntFloatDict
+from ..utils.graph import _fix_connected_components
+from ..utils._param_validation import (
+    Hidden,
     Interval,
     StrOptions,
+    HasMethods,
     validate_params,
 )
-from sklearn.utils._sparse import _align_api_if_sparse
-from sklearn.utils.graph import _fix_connected_components
-from sklearn.utils.validation import check_memory, validate_data
+from ..utils.validation import check_memory
+
+# mypy error: Module 'sklearn.cluster' has no attribute '_hierarchical_fast'
+from . import _hierarchical_fast as _hierarchical  # type: ignore
+from ._feature_agglomeration import AgglomerationTransform
 
 ###############################################################################
 # For non fully-connected graphs
@@ -90,12 +86,11 @@ def _fix_connectivity(X, connectivity, affinity):
     connectivity = connectivity + connectivity.T
 
     # Convert connectivity matrix to LIL
-    if not sparse.issparse(connectivity):
-        connectivity = sparse.lil_array(connectivity)
-
-    # `connectivity` is a sparse matrix at this point
-    if connectivity.format != "lil":
-        connectivity = connectivity.tolil()
+    if not sparse.isspmatrix_lil(connectivity):
+        if not sparse.isspmatrix(connectivity):
+            connectivity = sparse.lil_matrix(connectivity)
+        else:
+            connectivity = connectivity.tolil()
 
     # Compute the number of nodes
     n_connected_components, labels = connected_components(connectivity)
@@ -117,7 +112,7 @@ def _fix_connectivity(X, connectivity, affinity):
             mode="connectivity",
         )
 
-    return _align_api_if_sparse(connectivity), n_connected_components
+    return connectivity, n_connected_components
 
 
 def _single_linkage_tree(
@@ -186,8 +181,7 @@ def _single_linkage_tree(
         "connectivity": ["array-like", "sparse matrix", None],
         "n_clusters": [Interval(Integral, 1, None, closed="left"), None],
         "return_distance": ["boolean"],
-    },
-    prefer_skip_nested_validation=True,
+    }
 )
 def ward_tree(X, *, connectivity=None, n_clusters=None, return_distance=False):
     """Ward clustering based on a Feature matrix.
@@ -270,24 +264,6 @@ def ward_tree(X, *, connectivity=None, n_clusters=None, return_distance=False):
         cluster in the forest, :math:`T=|v|+|s|+|t|`, and
         :math:`|*|` is the cardinality of its argument. This is also
         known as the incremental algorithm.
-
-    Examples
-    --------
-    >>> import numpy as np
-    >>> from sklearn.cluster import ward_tree
-    >>> X = np.array([[1, 2], [1, 4], [1, 0],
-    ...               [4, 2], [4, 4], [4, 0]])
-    >>> children, n_connected_components, n_leaves, parents = ward_tree(X)
-    >>> children
-    array([[0, 1],
-           [3, 5],
-           [2, 6],
-           [4, 7],
-           [8, 9]])
-    >>> n_connected_components
-    1
-    >>> n_leaves
-    6
     """
     X = np.asarray(X)
     if X.ndim == 1:
@@ -299,14 +275,12 @@ def ward_tree(X, *, connectivity=None, n_clusters=None, return_distance=False):
 
         if n_clusters is not None:
             warnings.warn(
-                (
-                    "Partial build of the tree is implemented "
-                    "only for structured clustering (i.e. with "
-                    "explicit connectivity). The algorithm "
-                    "will build the full tree and only "
-                    "retain the lower branches required "
-                    "for the specified number of clusters"
-                ),
+                "Partial build of the tree is implemented "
+                "only for structured clustering (i.e. with "
+                "explicit connectivity). The algorithm "
+                "will build the full tree and only "
+                "retain the lower branches required "
+                "for the specified number of clusters",
                 stacklevel=2,
             )
         X = np.require(X, requirements="W")
@@ -370,7 +344,7 @@ def ward_tree(X, *, connectivity=None, n_clusters=None, return_distance=False):
     if return_distance:
         distances = np.empty(n_nodes - n_samples)
 
-    not_visited = np.empty(n_nodes, dtype=bool, order="C")
+    not_visited = np.empty(n_nodes, dtype=np.int8, order="C")
 
     # recursive merge loop
     for k in range(n_samples, n_nodes):
@@ -533,14 +507,12 @@ def linkage_tree(
 
         if n_clusters is not None:
             warnings.warn(
-                (
-                    "Partial build of the tree is implemented "
-                    "only for structured clustering (i.e. with "
-                    "explicit connectivity). The algorithm "
-                    "will build the full tree and only "
-                    "retain the lower branches required "
-                    "for the specified number of clusters"
-                ),
+                "Partial build of the tree is implemented "
+                "only for structured clustering (i.e. with "
+                "explicit connectivity). The algorithm "
+                "will build the full tree and only "
+                "retain the lower branches required "
+                "for the specified number of clusters",
                 stacklevel=2,
             )
 
@@ -567,8 +539,9 @@ def linkage_tree(
             linkage == "single"
             and affinity != "precomputed"
             and not callable(affinity)
-            and affinity in METRIC_MAPPING64
+            and affinity in METRIC_MAPPING
         ):
+
             # We need the fast cythonized metric from neighbors
             dist_metric = DistanceMetric.get_metric(affinity)
 
@@ -754,7 +727,8 @@ def _hc_cut(n_clusters, children, n_leaves):
     if n_clusters > n_leaves:
         raise ValueError(
             "Cannot extract more clusters than samples: "
-            f"{n_clusters} clusters were given for a tree with {n_leaves} leaves."
+            "%s clusters where given for a tree with %s leaves."
+            % (n_clusters, n_leaves)
         )
     # In this function, we store nodes as a heap to avoid recomputing
     # the max of the nodes: the first element is always the smallest
@@ -791,16 +765,25 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         The number of clusters to find. It must be ``None`` if
         ``distance_threshold`` is not ``None``.
 
-    metric : str or callable, default="euclidean"
-        Metric used to compute the linkage. Can be "euclidean", "l1", "l2",
-        "manhattan", "cosine", or "precomputed". If linkage is "ward", only
-        "euclidean" and "l2" are accepted. If "precomputed", a distance matrix is needed
-        as input for the fit method. If connectivity is None, linkage is
-        "single" and metric is not "precomputed" any valid pairwise distance
-        metric can be assigned.
+    affinity : str or callable, default='euclidean'
+        The metric to use when calculating distance between instances in a
+        feature array. If metric is a string or callable, it must be one of
+        the options allowed by :func:`sklearn.metrics.pairwise_distances` for
+        its metric parameter.
+        If linkage is "ward", only "euclidean" is accepted.
+        If "precomputed", a distance matrix (instead of a similarity matrix)
+        is needed as input for the fit method.
 
-        For an example of agglomerative clustering with different metrics, see
-        :ref:`sphx_glr_auto_examples_cluster_plot_agglomerative_clustering_metrics.py`.
+        .. deprecated:: 1.2
+            `affinity` was deprecated in version 1.2 and will be renamed to
+            `metric` in 1.4.
+
+    metric : str or callable, default=None
+        Metric used to compute the linkage. Can be "euclidean", "l1", "l2",
+        "manhattan", "cosine", or "precomputed". If set to `None` then
+        "euclidean" is used. If linkage is "ward", only "euclidean" is
+        accepted. If "precomputed", a distance matrix is needed as input for
+        the fit method.
 
         .. versionadded:: 1.2
 
@@ -809,17 +792,13 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         By default, no caching is done. If a string is given, it is the
         path to the caching directory.
 
-    connectivity : array-like, sparse matrix, or callable, default=None
+    connectivity : array-like or callable, default=None
         Connectivity matrix. Defines for each sample the neighboring
         samples following a given structure of the data.
         This can be a connectivity matrix itself or a callable that transforms
         the data into a connectivity matrix, such as derived from
         `kneighbors_graph`. Default is ``None``, i.e, the
         hierarchical clustering algorithm is unstructured.
-
-        For an example of connectivity matrix using
-        :class:`~sklearn.neighbors.kneighbors_graph`, see
-        :ref:`sphx_glr_auto_examples_cluster_plot_ward_structured_vs_unstructured.py`.
 
     compute_full_tree : 'auto' or bool, default='auto'
         Stop early the construction of the tree at ``n_clusters``. This is
@@ -846,21 +825,22 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         - 'single' uses the minimum of the distances between all observations
           of the two sets.
 
-        For examples comparing different `linkage` criteria, see
-        :ref:`sphx_glr_auto_examples_cluster_plot_linkage_comparison.py`.
+        .. versionadded:: 0.20
+            Added the 'single' option
 
     distance_threshold : float, default=None
         The linkage distance threshold at or above which clusters will not be
         merged. If not ``None``, ``n_clusters`` must be ``None`` and
         ``compute_full_tree`` must be ``True``.
 
+        .. versionadded:: 0.21
+
     compute_distances : bool, default=False
         Computes distances between clusters even if `distance_threshold` is not
         used. This can be used to make dendrogram visualization, but introduces
         a computational and memory overhead.
 
-        For an example of dendrogram visualization, see
-        :ref:`sphx_glr_auto_examples_cluster_plot_agglomerative_dendrogram.py`.
+        .. versionadded:: 0.24
 
     Attributes
     ----------
@@ -878,8 +858,13 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
     n_connected_components_ : int
         The estimated number of connected components in the graph.
 
+        .. versionadded:: 0.21
+            ``n_connected_components_`` was added to replace ``n_components_``.
+
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -917,19 +902,22 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
     AgglomerativeClustering()
     >>> clustering.labels_
     array([1, 1, 1, 0, 0, 0])
-
-    For a comparison of Agglomerative clustering with other clustering algorithms, see
-    :ref:`sphx_glr_auto_examples_cluster_plot_cluster_comparison.py`
     """
 
     _parameter_constraints: dict = {
         "n_clusters": [Interval(Integral, 1, None, closed="left"), None],
-        "metric": [
+        "affinity": [
+            Hidden(StrOptions({"deprecated"})),
             StrOptions(set(_VALID_METRICS) | {"precomputed"}),
             callable,
         ],
+        "metric": [
+            StrOptions(set(_VALID_METRICS) | {"precomputed"}),
+            callable,
+            None,
+        ],
         "memory": [str, HasMethods("cache"), None],
-        "connectivity": ["array-like", "sparse matrix", callable, None],
+        "connectivity": ["array-like", callable, None],
         "compute_full_tree": [StrOptions({"auto"}), "boolean"],
         "linkage": [StrOptions(set(_TREE_BUILDERS.keys()))],
         "distance_threshold": [Interval(Real, 0, None, closed="left"), None],
@@ -940,7 +928,8 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         self,
         n_clusters=2,
         *,
-        metric="euclidean",
+        affinity="deprecated",  # TODO(1.4): Remove
+        metric=None,  # TODO(1.4): Set to "euclidean"
         memory=None,
         connectivity=None,
         compute_full_tree="auto",
@@ -954,10 +943,10 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         self.connectivity = connectivity
         self.compute_full_tree = compute_full_tree
         self.linkage = linkage
+        self.affinity = affinity
         self.metric = metric
         self.compute_distances = compute_distances
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """Fit the hierarchical clustering from features, or distance matrix.
 
@@ -976,7 +965,8 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         self : object
             Returns the fitted instance.
         """
-        X = validate_data(self, X, ensure_min_samples=2)
+        self._validate_params()
+        X = self._validate_data(X, ensure_min_samples=2)
         return self._fit(X)
 
     def _fit(self, X):
@@ -986,7 +976,7 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         ----------
         X : ndarray of shape (n_samples, n_features) or (n_samples, n_samples)
             Training instances to cluster, or distances between instances if
-            ``metric='precomputed'``.
+            ``affinity='precomputed'``.
 
         Returns
         -------
@@ -994,6 +984,24 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
             Returns the fitted instance.
         """
         memory = check_memory(self.memory)
+
+        self._metric = self.metric
+        # TODO(1.4): Remove
+        if self.affinity != "deprecated":
+            if self.metric is not None:
+                raise ValueError(
+                    "Both `affinity` and `metric` attributes were set. Attribute"
+                    " `affinity` was deprecated in version 1.2 and will be removed in"
+                    " 1.4. To avoid this error, only set the `metric` attribute."
+                )
+            warnings.warn(
+                "Attribute `affinity` was deprecated in version 1.2 and will be removed"
+                " in 1.4. Use `metric` instead",
+                FutureWarning,
+            )
+            self._metric = self.affinity
+        elif self.metric is None:
+            self._metric = "euclidean"
 
         if not ((self.n_clusters is None) ^ (self.distance_threshold is None)):
             raise ValueError(
@@ -1007,10 +1015,10 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
                 "compute_full_tree must be True if distance_threshold is set."
             )
 
-        if self.linkage == "ward" and self.metric not in ("euclidean", "l2"):
+        if self.linkage == "ward" and self._metric != "euclidean":
             raise ValueError(
-                f"{self.metric} was provided as metric. Ward can only "
-                "work with euclidean distances (i.e. 'euclidean' and 'l2')."
+                f"{self._metric} was provided as metric. Ward can only "
+                "work with euclidean distances."
             )
 
         tree_builder = _TREE_BUILDERS[self.linkage]
@@ -1043,7 +1051,7 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         kwargs = {}
         if self.linkage != "ward":
             kwargs["linkage"] = self.linkage
-            kwargs["affinity"] = self.metric
+            kwargs["affinity"] = self._metric
 
         distance_threshold = self.distance_threshold
 
@@ -1092,7 +1100,7 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
         X : array-like of shape (n_samples, n_features) or \
                 (n_samples, n_samples)
             Training instances to cluster, or distances between instances if
-            ``metric='precomputed'``.
+            ``affinity='precomputed'``.
 
         y : Ignored
             Not used, present here for API consistency by convention.
@@ -1106,16 +1114,11 @@ class AgglomerativeClustering(ClusterMixin, BaseEstimator):
 
 
 class FeatureAgglomeration(
-    ClassNamePrefixFeaturesOutMixin, AgglomerationTransform, AgglomerativeClustering
+    ClassNamePrefixFeaturesOutMixin, AgglomerativeClustering, AgglomerationTransform
 ):
     """Agglomerate features.
 
     Recursively merges pair of clusters of features.
-
-    Refer to
-    :ref:`sphx_glr_auto_examples_cluster_plot_feature_agglomeration_vs_univariate_selection.py`
-    for an example comparison of :class:`FeatureAgglomeration` strategy with a
-    univariate feature selection strategy (based on ANOVA).
 
     Read more in the :ref:`User Guide <hierarchical_clustering>`.
 
@@ -1125,11 +1128,25 @@ class FeatureAgglomeration(
         The number of clusters to find. It must be ``None`` if
         ``distance_threshold`` is not ``None``.
 
-    metric : str or callable, default="euclidean"
+    affinity : str or callable, default='euclidean'
+        The metric to use when calculating distance between instances in a
+        feature array. If metric is a string or callable, it must be one of
+        the options allowed by :func:`sklearn.metrics.pairwise_distances` for
+        its metric parameter.
+        If linkage is "ward", only "euclidean" is accepted.
+        If "precomputed", a distance matrix (instead of a similarity matrix)
+        is needed as input for the fit method.
+
+        .. deprecated:: 1.2
+            `affinity` was deprecated in version 1.2 and will be renamed to
+            `metric` in 1.4.
+
+    metric : str or callable, default=None
         Metric used to compute the linkage. Can be "euclidean", "l1", "l2",
-        "manhattan", "cosine", or "precomputed". If linkage is "ward", only
-        "euclidean" and "l2" are accepted. If "precomputed", a distance matrix is needed
-        as input for the fit method.
+        "manhattan", "cosine", or "precomputed". If set to `None` then
+        "euclidean" is used. If linkage is "ward", only "euclidean" is
+        accepted. If "precomputed", a distance matrix is needed as input for
+        the fit method.
 
         .. versionadded:: 1.2
 
@@ -1138,7 +1155,7 @@ class FeatureAgglomeration(
         By default, no caching is done. If a string is given, it is the
         path to the caching directory.
 
-    connectivity : array-like, sparse matrix, or callable, default=None
+    connectivity : array-like or callable, default=None
         Connectivity matrix. Defines for each feature the neighboring
         features following a given structure of the data.
         This can be a connectivity matrix itself or a callable that transforms
@@ -1181,10 +1198,14 @@ class FeatureAgglomeration(
         merged. If not ``None``, ``n_clusters`` must be ``None`` and
         ``compute_full_tree`` must be ``True``.
 
+        .. versionadded:: 0.21
+
     compute_distances : bool, default=False
         Computes distances between clusters even if `distance_threshold` is not
         used. This can be used to make dendrogram visualization, but introduces
         a computational and memory overhead.
+
+        .. versionadded:: 0.24
 
     Attributes
     ----------
@@ -1202,8 +1223,13 @@ class FeatureAgglomeration(
     n_connected_components_ : int
         The estimated number of connected components in the graph.
 
+        .. versionadded:: 0.21
+            ``n_connected_components_`` was added to replace ``n_components_``.
+
     n_features_in_ : int
         Number of features seen during :term:`fit`.
+
+        .. versionadded:: 0.24
 
     feature_names_in_ : ndarray of shape (`n_features_in_`,)
         Names of features seen during :term:`fit`. Defined only when `X`
@@ -1247,12 +1273,18 @@ class FeatureAgglomeration(
 
     _parameter_constraints: dict = {
         "n_clusters": [Interval(Integral, 1, None, closed="left"), None],
-        "metric": [
+        "affinity": [
+            Hidden(StrOptions({"deprecated"})),
             StrOptions(set(_VALID_METRICS) | {"precomputed"}),
             callable,
         ],
+        "metric": [
+            StrOptions(set(_VALID_METRICS) | {"precomputed"}),
+            callable,
+            None,
+        ],
         "memory": [str, HasMethods("cache"), None],
-        "connectivity": ["array-like", "sparse matrix", callable, None],
+        "connectivity": ["array-like", callable, None],
         "compute_full_tree": [StrOptions({"auto"}), "boolean"],
         "linkage": [StrOptions(set(_TREE_BUILDERS.keys()))],
         "pooling_func": [callable],
@@ -1264,7 +1296,8 @@ class FeatureAgglomeration(
         self,
         n_clusters=2,
         *,
-        metric="euclidean",
+        affinity="deprecated",  # TODO(1.4): Remove
+        metric=None,  # TODO(1.4): Set to "euclidean"
         memory=None,
         connectivity=None,
         compute_full_tree="auto",
@@ -1279,13 +1312,13 @@ class FeatureAgglomeration(
             connectivity=connectivity,
             compute_full_tree=compute_full_tree,
             linkage=linkage,
+            affinity=affinity,
             metric=metric,
             distance_threshold=distance_threshold,
             compute_distances=compute_distances,
         )
         self.pooling_func = pooling_func
 
-    @_fit_context(prefer_skip_nested_validation=True)
     def fit(self, X, y=None):
         """Fit the hierarchical clustering on the data.
 
@@ -1302,7 +1335,8 @@ class FeatureAgglomeration(
         self : object
             Returns the transformer.
         """
-        X = validate_data(self, X, ensure_min_features=2)
+        self._validate_params()
+        X = self._validate_data(X, ensure_min_features=2)
         super()._fit(X.T)
         self._n_features_out = self.n_clusters_
         return self

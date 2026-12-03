@@ -22,16 +22,19 @@ usually gives a better estimate of the test loss
 but is computationally more demanding.
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Peter Prettenhofer <peter.prettenhofer@gmail.com>
+#
+# License: BSD 3 clause
 
-import matplotlib.pyplot as plt
 import numpy as np
-from scipy.special import expit
+import matplotlib.pyplot as plt
 
 from sklearn import ensemble
+from sklearn.model_selection import KFold
+from sklearn.model_selection import train_test_split
 from sklearn.metrics import log_loss
-from sklearn.model_selection import KFold, train_test_split
+
+from scipy.special import expit
 
 # Generate data (adapted from G. Ridgeway's gbm example)
 n_samples = 1000

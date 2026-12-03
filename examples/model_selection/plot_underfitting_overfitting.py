@@ -21,16 +21,12 @@ training data.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import matplotlib.pyplot as plt
 import numpy as np
-
-from sklearn.linear_model import LinearRegression
-from sklearn.model_selection import cross_val_score
+import matplotlib.pyplot as plt
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import PolynomialFeatures
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import cross_val_score
 
 
 def true_fun(X):
@@ -51,8 +47,7 @@ for i in range(len(degrees)):
     plt.setp(ax, xticks=(), yticks=())
 
     polynomial_features = PolynomialFeatures(degree=degrees[i], include_bias=False)
-    # Avoid truncating small singular values (tol is used as cond in lstsq since v1.9)
-    linear_regression = LinearRegression(tol=np.finfo(float).eps)
+    linear_regression = LinearRegression()
     pipeline = Pipeline(
         [
             ("polynomial_features", polynomial_features),

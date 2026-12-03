@@ -8,30 +8,37 @@ Template file for easily generate fused types consistent code using Tempita
 Generated file: _seq_dataset.pyx
 
 Each class is duplicated for all dtypes (float and double). The keywords
-between double braces are substituted during the build.
+between double braces are substituted in setup.py.
+
+Author: Peter Prettenhofer <peter.prettenhofer@gmail.com>
+        Arthur Imbert <arthurimbert05@gmail.com>
+        Joan Massich <mailsik@gmail.com>
+
+License: BSD 3 clause
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
 # name_suffix, c_type, np_type
-dtypes = [('64', 'float64_t', 'np.float64'),
-          ('32', 'float32_t', 'np.float32')]
+dtypes = [('64', 'double', 'np.float64'),
+          ('32', 'float', 'np.float32')]
 
 }}
-"""Dataset abstractions for sequential data access."""
-
-import numpy as np
-
-cimport cython
-from libc.limits cimport INT_MAX
-
-from sklearn.utils._random cimport our_rand_r
-from sklearn.utils._typedefs cimport float32_t, float64_t, uint32_t
-
 {{for name_suffix, c_type, np_type in dtypes}}
 
 #------------------------------------------------------------------------------
+
+"""
+Dataset abstractions for sequential data access.
+WARNING: Do not edit .pyx file directly, it is generated from .pyx.tp
+"""
+
+cimport cython
+from libc.limits cimport INT_MAX
+cimport numpy as cnp
+import numpy as np
+
+cnp.import_array()
+
+from ._random cimport our_rand_r
 
 cdef class SequentialDataset{{name_suffix}}:
     """Base class for datasets with sequential data access.
@@ -58,13 +65,13 @@ cdef class SequentialDataset{{name_suffix}}:
     n_samples : Py_ssize_t
         Number of samples in the dataset.
 
-    seed : uint32_t
+    seed : cnp.uint32_t
         Seed used for random sampling. This attribute is modified at each call to the
         `random` method.
     """
 
     cdef void next(self, {{c_type}} **x_data_ptr, int **x_ind_ptr,
-                   int *nnz, {{c_type}} *y, {{c_type}} *sample_weight) noexcept nogil:
+                   int *nnz, {{c_type}} *y, {{c_type}} *sample_weight) nogil:
         """Get the next example ``x`` from the dataset.
 
         This method gets the next sample looping sequentially over all samples.
@@ -97,7 +104,7 @@ cdef class SequentialDataset{{name_suffix}}:
                      current_index)
 
     cdef int random(self, {{c_type}} **x_data_ptr, int **x_ind_ptr,
-                    int *nnz, {{c_type}} *y, {{c_type}} *sample_weight) noexcept nogil:
+                    int *nnz, {{c_type}} *y, {{c_type}} *sample_weight) nogil:
         """Get a random example ``x`` from the dataset.
 
         This method gets next sample chosen randomly over a uniform
@@ -134,7 +141,7 @@ cdef class SequentialDataset{{name_suffix}}:
                      current_index)
         return current_index
 
-    cdef void shuffle(self, uint32_t seed) noexcept nogil:
+    cdef void shuffle(self, cnp.uint32_t seed) nogil:
         """Permutes the ordering of examples."""
         # Fisher-Yates shuffle
         cdef int *ind = self.index_data_ptr
@@ -144,7 +151,7 @@ cdef class SequentialDataset{{name_suffix}}:
             j = i + our_rand_r(&seed) % (n - i)
             ind[i], ind[j] = ind[j], ind[i]
 
-    cdef int _get_next_index(self) noexcept nogil:
+    cdef int _get_next_index(self) nogil:
         cdef int current_index = self.current_index
         if current_index >= (self.n_samples - 1):
             current_index = -1
@@ -153,7 +160,7 @@ cdef class SequentialDataset{{name_suffix}}:
         self.current_index = current_index
         return self.current_index
 
-    cdef int _get_random_index(self) noexcept nogil:
+    cdef int _get_random_index(self) nogil:
         cdef int n = self.n_samples
         cdef int current_index = our_rand_r(&self.seed) % n
         self.current_index = current_index
@@ -161,10 +168,10 @@ cdef class SequentialDataset{{name_suffix}}:
 
     cdef void _sample(self, {{c_type}} **x_data_ptr, int **x_ind_ptr,
                       int *nnz, {{c_type}} *y, {{c_type}} *sample_weight,
-                      int current_index) noexcept nogil:
+                      int current_index) nogil:
         pass
 
-    def _shuffle_py(self, uint32_t seed):
+    def _shuffle_py(self, cnp.uint32_t seed):
         """python function used for easy testing"""
         self.shuffle(seed)
 
@@ -220,7 +227,7 @@ cdef class ArrayDataset{{name_suffix}}(SequentialDataset{{name_suffix}}):
         const {{c_type}}[:, ::1] X,
         const {{c_type}}[::1] Y,
         const {{c_type}}[::1] sample_weights,
-        uint32_t seed=1,
+        cnp.uint32_t seed=1,
     ):
         """A ``SequentialDataset`` backed by a two-dimensional numpy array.
 
@@ -265,7 +272,7 @@ cdef class ArrayDataset{{name_suffix}}(SequentialDataset{{name_suffix}}):
 
     cdef void _sample(self, {{c_type}} **x_data_ptr, int **x_ind_ptr,
                       int *nnz, {{c_type}} *y, {{c_type}} *sample_weight,
-                      int current_index) noexcept nogil:
+                      int current_index) nogil:
         cdef long long sample_idx = self.index_data_ptr[current_index]
         cdef long long offset = sample_idx * self.X_stride
 
@@ -286,7 +293,7 @@ cdef class CSRDataset{{name_suffix}}(SequentialDataset{{name_suffix}}):
         const int[::1] X_indices,
         const {{c_type}}[::1] Y,
         const {{c_type}}[::1] sample_weights,
-        uint32_t seed=1,
+        cnp.uint32_t seed=1,
     ):
         """Dataset backed by a scipy sparse CSR matrix.
 
@@ -335,7 +342,7 @@ cdef class CSRDataset{{name_suffix}}(SequentialDataset{{name_suffix}}):
 
     cdef void _sample(self, {{c_type}} **x_data_ptr, int **x_ind_ptr,
                       int *nnz, {{c_type}} *y, {{c_type}} *sample_weight,
-                      int current_index) noexcept nogil:
+                      int current_index) nogil:
         cdef long long sample_idx = self.index_data_ptr[current_index]
         cdef long long offset = self.X_indptr_ptr[sample_idx]
         y[0] = self.Y_data_ptr[sample_idx]

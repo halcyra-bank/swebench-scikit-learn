@@ -27,11 +27,13 @@ dimensions.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Author: Ron Weiss <ronweiss@gmail.com>, Gael Varoquaux
+# Modified by Thierry Guillemot <thierry.guillemot.work@gmail.com>
+# License: BSD 3 clause
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+
 import numpy as np
 
 from sklearn import datasets

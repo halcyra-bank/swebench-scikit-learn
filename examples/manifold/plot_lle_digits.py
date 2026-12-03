@@ -7,8 +7,13 @@ We illustrate various embedding techniques on the digits dataset.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
+# Authors: Fabian Pedregosa <fabian.pedregosa@inria.fr>
+#          Olivier Grisel <olivier.grisel@ensta.org>
+#          Mathieu Blondel <mathieu@mblondel.org>
+#          Gael Varoquaux
+#          Guillaume Lemaitre <g.lemaitre58@gmail.com>
+# License: BSD 3 clause (C) INRIA 2011
+
 
 # %%
 # Load digits dataset
@@ -40,7 +45,6 @@ _ = fig.suptitle("A selection from the 64-dimensional digits dataset", fontsize=
 # scattered across it.
 import numpy as np
 from matplotlib import offsetbox
-
 from sklearn.preprocessing import MinMaxScaler
 
 
@@ -99,12 +103,11 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import RandomTreesEmbedding
 from sklearn.manifold import (
-    MDS,
-    TSNE,
-    ClassicalMDS,
     Isomap,
     LocallyLinearEmbedding,
+    MDS,
     SpectralEmbedding,
+    TSNE,
 )
 from sklearn.neighbors import NeighborhoodComponentsAnalysis
 from sklearn.pipeline import make_pipeline
@@ -131,9 +134,9 @@ embeddings = {
     "LTSA LLE embedding": LocallyLinearEmbedding(
         n_neighbors=n_neighbors, n_components=2, method="ltsa"
     ),
-    "Metric MDS embedding": MDS(n_components=2),
-    "Non-metric MDS embedding": MDS(n_components=2, metric_mds=False),
-    "Classical MDS embedding": ClassicalMDS(n_components=2),
+    "MDS embedding": MDS(
+        n_components=2, n_init=1, max_iter=120, n_jobs=2, normalized_stress="auto"
+    ),
     "Random Trees embedding": make_pipeline(
         RandomTreesEmbedding(n_estimators=200, max_depth=5, random_state=0),
         TruncatedSVD(n_components=2),
@@ -141,9 +144,9 @@ embeddings = {
     "Spectral embedding": SpectralEmbedding(
         n_components=2, random_state=0, eigen_solver="arpack"
     ),
-    "t-SNE embedding": TSNE(
+    "t-SNE embeedding": TSNE(
         n_components=2,
-        max_iter=500,
+        n_iter=500,
         n_iter_without_progress=150,
         n_jobs=2,
         random_state=0,
@@ -154,7 +157,7 @@ embeddings = {
 }
 
 # %%
-# Once we declared all the methods of interest, we can run and perform the projection
+# Once we declared all the methodes of interest, we can run and perform the projection
 # of the original data. We will store the projected data as well as the computational
 # time needed to perform each projection.
 from time import time

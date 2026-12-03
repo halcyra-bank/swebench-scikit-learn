@@ -3,4 +3,4 @@
 Biclustering
 ------------
 
-Examples concerning biclustering techniques.
+Examples concerning the :mod:`sklearn.cluster.bicluster` module.

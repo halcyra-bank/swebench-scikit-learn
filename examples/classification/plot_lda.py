@@ -3,20 +3,18 @@
 Normal, Ledoit-Wolf and OAS Linear Discriminant Analysis for classification
 ===========================================================================
 
-This example illustrates how the Ledoit-Wolf and Oracle Approximating
-Shrinkage (OAS) estimators of covariance can improve classification.
+This example illustrates how the Ledoit-Wolf and Oracle Shrinkage
+Approximating (OAS) estimators of covariance can improve classification.
 
 """
 
-# Authors: The scikit-learn developers
-# SPDX-License-Identifier: BSD-3-Clause
-
-import matplotlib.pyplot as plt
 import numpy as np
+import matplotlib.pyplot as plt
 
-from sklearn.covariance import OAS
 from sklearn.datasets import make_blobs
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.covariance import OAS
+
 
 n_train = 20  # samples for training
 n_test = 200  # samples for testing
@@ -49,8 +47,8 @@ for n_features in n_features_range:
     for _ in range(n_averages):
         X, y = generate_data(n_train, n_features)
 
-        clf1 = LinearDiscriminantAnalysis(solver="lsqr", shrinkage=None).fit(X, y)
-        clf2 = LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto").fit(X, y)
+        clf1 = LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto").fit(X, y)
+        clf2 = LinearDiscriminantAnalysis(solver="lsqr", shrinkage=None).fit(X, y)
         oa = OAS(store_precision=False, assume_centered=False)
         clf3 = LinearDiscriminantAnalysis(solver="lsqr", covariance_estimator=oa).fit(
             X, y
@@ -71,23 +69,23 @@ plt.plot(
     features_samples_ratio,
     acc_clf1,
     linewidth=2,
-    label="LDA",
-    color="gold",
-    linestyle="solid",
-)
-plt.plot(
-    features_samples_ratio,
-    acc_clf2,
-    linewidth=2,
-    label="LDA with Ledoit Wolf",
+    label="Linear Discriminant Analysis with Ledoit Wolf",
     color="navy",
     linestyle="dashed",
 )
 plt.plot(
     features_samples_ratio,
+    acc_clf2,
+    linewidth=2,
+    label="Linear Discriminant Analysis",
+    color="gold",
+    linestyle="solid",
+)
+plt.plot(
+    features_samples_ratio,
     acc_clf3,
     linewidth=2,
-    label="LDA with OAS",
+    label="Linear Discriminant Analysis with OAS",
     color="red",
     linestyle="dotted",
 )
@@ -95,13 +93,12 @@ plt.plot(
 plt.xlabel("n_features / n_samples")
 plt.ylabel("Classification accuracy")
 
-plt.legend(loc="lower left")
-plt.ylim((0.65, 1.0))
+plt.legend(loc=3, prop={"size": 12})
 plt.suptitle(
-    "LDA (Linear Discriminant Analysis) vs."
-    "\n"
-    "LDA with Ledoit Wolf vs."
-    "\n"
-    "LDA with OAS (1 discriminative feature)"
+    "Linear Discriminant Analysis vs. "
+    + "\n"
+    + "Shrinkage Linear Discriminant Analysis vs. "
+    + "\n"
+    + "OAS Linear Discriminant Analysis (1 discriminative feature)"
 )
 plt.show()
