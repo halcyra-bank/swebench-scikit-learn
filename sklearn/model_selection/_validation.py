@@ -856,7 +856,7 @@ def _fit_and_predict(estimator, X, y, train, test, verbose, fit_params,
     if method in ['decision_function', 'predict_proba', 'predict_log_proba']:
         if isinstance(predictions, list):
             predictions = [_enforce_prediction_order(
-                estimator.classes_[i_label], predictions[i_label],
+                estimator.estimators_[i_label].classes_ if not hasattr(estimator, "classes_") else estimator.classes_[i_label], predictions[i_label],
                 n_classes=len(set(y[:, i_label])), method=method)
                 for i_label in range(len(predictions))]
         else:
